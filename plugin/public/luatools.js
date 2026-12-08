@@ -2228,10 +2228,15 @@
 
             /* Store header button - LuaTools themed icon button */
             button.luatools-header-button {
-                display: inline-flex;
-                align-items: center;
-                justify-content: center;
-                align-self: center;
+                display: inline-flex !important;
+                align-items: center !important;
+                justify-content: center !important;
+                align-self: center !important;
+                visibility: visible !important;
+                opacity: 1 !important;
+                position: relative !important;
+                z-index: 21 !important;
+                flex-shrink: 0 !important;
                 width: 36px;
                 height: 36px;
                 padding: 0;
@@ -2256,6 +2261,9 @@
             }
             button.luatools-header-button img,
             button.luatools-header-button svg {
+                display: block !important;
+                visibility: visible !important;
+                opacity: 1 !important;
                 height: 16px;
                 width: 16px;
             }
@@ -7872,12 +7880,67 @@
     }, 150);
   }
 
-  // Ensure consistent spacing for our buttons
+  // Sanitize classes copied from a reference Store button so third-party
+  // extension classes (e.g. .btn_steamdb) are never inherited by LuaTools
+  // buttons and hidden by custom Steam theme rules.
+  function sanitizeSteamButtonClasses(referenceBtn, extraClass) {
+    const fallback = "btnv6_blue_hoverfade btn_medium";
+    const allowed =
+      /^(?:btnv6_[a-z0-9_-]+|btn_(?:medium|small|large|blue_steamui|grey_steamui))$/i;
+    let base = "";
+    if (referenceBtn && typeof referenceBtn.className === "string") {
+      base = referenceBtn.className
+        .split(/\s+/)
+        .filter(function (cls) {
+          return cls && allowed.test(cls);
+        })
+        .join(" ");
+    }
+    if (!base) {
+      base = fallback;
+    }
+    return extraClass
+      ? (base + " " + extraClass).replace(/\s+/g, " ").trim()
+      : base;
+  }
+
+  // Ensure consistent spacing and theme-agnostic visibility for our buttons
   function ensureStyles() {
     if (!document.getElementById("luatools-spacing-styles")) {
       const style = document.createElement("style");
       style.id = "luatools-spacing-styles";
       style.textContent = `
+                .luatools-restart-button,
+                .luatools-button,
+                .luatools-remove-button,
+                .luatools-fixes-button,
+                .luatools-proton-btn {
+                    display: inline-flex !important;
+                    align-items: center !important;
+                    visibility: visible !important;
+                    opacity: 1 !important;
+                    position: relative !important;
+                    z-index: 21 !important;
+                }
+                .luatools-restart-button > span,
+                .luatools-button > span,
+                .luatools-remove-button > span,
+                .luatools-fixes-button > span,
+                .luatools-proton-btn > span {
+                    display: inline-block !important;
+                    visibility: visible !important;
+                    opacity: 1 !important;
+                }
+                .apphub_OtherSiteInfo:has(.luatools-button, .luatools-restart-button, .luatools-remove-button, .luatools-fixes-button, .luatools-proton-btn) {
+                    display: inline-flex !important;
+                    flex-wrap: wrap !important;
+                    align-items: center !important;
+                    gap: 6px !important;
+                    visibility: visible !important;
+                    opacity: 1 !important;
+                    position: relative !important;
+                    z-index: 20 !important;
+                }
                 .luatools-restart-button { margin-left: 6px !important; margin-right: 6px !important; }
                 .luatools-button { margin-right: 0 !important; position: relative !important; }
                 .luatools-pills-container {
@@ -8791,14 +8854,7 @@
 
     const makeBtn = function (cls, label) {
       const a = document.createElement("a");
-      if (referenceBtn && referenceBtn.className) {
-        // Strip any LuaTools marker classes the reference button carries so we
-        // copy only the native Steam button styling, then add our own marker.
-        const base = referenceBtn.className.replace(/luatools-[\w-]+/g, "").trim();
-        a.className = (base + " " + cls).replace(/\s+/g, " ").trim();
-      } else {
-        a.className = "btnv6_blue_hoverfade btn_medium " + cls;
-      }
+      a.className = sanitizeSteamButtonClasses(referenceBtn, cls);
       a.href = "#";
       a.title = label;
       a.setAttribute("data-tooltip-text", label);
@@ -9063,13 +9119,10 @@
 
           // Use same custom button for both modes
           const restartBtn = document.createElement("a");
-          if (referenceBtn && referenceBtn.className) {
-            restartBtn.className =
-              referenceBtn.className + " luatools-restart-button";
-          } else {
-            restartBtn.className =
-              "btnv6_blue_hoverfade btn_medium luatools-restart-button";
-          }
+          restartBtn.className = sanitizeSteamButtonClasses(
+            referenceBtn,
+            "luatools-restart-button",
+          );
           restartBtn.href = "#";
           const restartText = lt("Restart Steam");
           restartBtn.title = restartText;
@@ -9125,14 +9178,11 @@
         // Use same custom button for both modes
         const luatoolsButton = document.createElement("a");
         luatoolsButton.href = "#";
-        // Copy classes from an existing button to match look-and-feel, but set our own label
-        if (referenceBtn && referenceBtn.className) {
-          luatoolsButton.className =
-            referenceBtn.className + " luatools-button";
-        } else {
-          luatoolsButton.className =
-            "btnv6_blue_hoverfade btn_medium luatools-button";
-        }
+        // Copy sanitized Steam classes from an existing button to match look-and-feel
+        luatoolsButton.className = sanitizeSteamButtonClasses(
+          referenceBtn,
+          "luatools-button",
+        );
         const span = document.createElement("span");
         const addViaText = lt("Add via LuaTools");
         span.textContent = addViaText;
