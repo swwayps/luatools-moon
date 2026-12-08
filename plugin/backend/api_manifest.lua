@@ -178,7 +178,10 @@ local function reconcile_catalog(defaults, user_data)
                 append_custom(saved)
             end
         else
-            append_custom(saved)
+            local retired_id = builtin_id(saved, false)
+            if not (retired_id and RETIRED_BUILTIN_IDS[retired_id]) then
+                append_custom(saved)
+            end
         end
     end
 

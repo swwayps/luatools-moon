@@ -411,6 +411,65 @@ check(find_api(files[USER_PATH].api_list, "TwentyTwo Cloud") == nil
     and find_api(files[USER_PATH].api_list, "Ryuu") == nil,
     "empty defaults never inject retired remote APIs")
 
+-- Upgrade path: earlier releases persisted retired providers (Ryuu/Sushi) with
+-- custom=true when they lacked builtin_id; reconciliation must prune them even
+-- on an already-v2 catalog while keeping genuine user custom sources intact.
+files[DEFAULT_PATH] = copy(shipped_defaults)
+files[USER_PATH] = {
+    schema_version = 2,
+    api_list = {
+        {
+            builtin_id = "hubcap",
+            name = "Sadie (Hubcap)",
+            url = "https://hubcapmanifest.com/api/v1/manifest/<appid>?api_key=<moapikey>",
+            success_code = 200,
+            unavailable_code = 404,
+            enabled = false,
+        },
+        {
+            builtin_id = "luie",
+            name = "Luie",
+            provider = "lua.tools",
+            source_name = "Luie",
+            managed = true,
+            enabled = true,
+        },
+        {
+            name = "Ryuu",
+            url = "http://167.235.229.108/<appid>",
+            custom = true,
+            success_code = 200,
+            unavailable_code = 404,
+            enabled = true,
+        },
+        {
+            name = "Sushi",
+            url = "https://raw.githubusercontent.com/sushi-dev55-alt/sushitools-games-repo-alt/refs/heads/main/<appid>.zip",
+            custom = true,
+            success_code = 200,
+            unavailable_code = 404,
+            enabled = true,
+        },
+        {
+            name = "User Mirror",
+            url = "https://mirror.example.invalid/<appid>.zip",
+            custom = true,
+            success_code = 200,
+            unavailable_code = 404,
+            enabled = true,
+        },
+    },
+}
+files[LEGACY_PATH] = nil
+local retired_custom_manifest = dofile("plugin/backend/api_manifest.lua")
+all = retired_custom_manifest.get_all_apis().apis
+check(find_api(all, "Ryuu") == nil,
+    "reconcile prunes retired Ryuu even when previously saved with custom=true")
+check(find_api(all, "Sushi") == nil,
+    "reconcile prunes retired Sushi even when previously saved with custom=true")
+check(find_api(all, "User Mirror") ~= nil,
+    "reconcile preserves real custom sources when pruning retired custom=true entries")
+
 if failures > 0 then
     print("\n" .. failures .. " CHECK(S) FAILED")
     os.exit(1)
