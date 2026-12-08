@@ -1766,27 +1766,74 @@ resolve_component_asset() {
 	return 3
 }
 
+# Read one existing component object from $LUMEN_DIR/versions.json, or "{}" when
+# the file/key is absent or malformed. Used to preserve a component's stamp when
+# its update step was skipped as already current.
+read_existing_version_stamp() {
+	local key="$1" f="$LUMEN_DIR/versions.json"
+	[ -s "$f" ] || { printf '{}'; return 0; }
+	jq -c --arg k "$key" '
+		if (type == "object") and (.[$k] | type == "object") then .[$k]
+		else {} end' "$f" 2>/dev/null || printf '{}'
+}
+
 # Record the installed release fingerprints so the Lumen About tab can show
-# installed-vs-latest. The plugin's bundled version string is unreliable, and a
-# tag alone misses asset-only re-uploads, so we stamp {tag, asset_at, size} per
-# component. Best-effort: never fails the install.
+# installed-vs-latest and the post-update Changelog modal can track updates.
+# The plugin's bundled version string is unreliable, and a tag alone misses
+# asset-only re-uploads, so we stamp {tag, asset_at, size, id} per component.
+# CloudRedirect is included only when cloud_redirect.so is installed.
+# Best-effort: never fails the install.
 write_versions_stamp() {
 	local f="$LUMEN_DIR/versions.json"
+	local tmp="${f}.tmp" cr_info="" has_cr=0
 	mkdir -p "$LUMEN_DIR" 2>/dev/null || true
+
+	if cloudredirect_installed; then
+		has_cr=1
+		cr_info="${CLOUDREDIRECT_INFO:-}"
+		if [ -z "$cr_info" ] || [ "$cr_info" = "{}" ]; then
+			cr_info="$(read_existing_version_stamp cloudredirect)"
+		fi
+		if ! printf '%s' "$cr_info" | jq -e 'type == "object"' >/dev/null 2>&1; then
+			cr_info="{}"
+		fi
+	fi
+
 	if [ "${OPT_NOPLUGIN:-0}" = 1 ]; then
 		# --noplugin: stamp only the runtime components so the About tab doesn't
 		# surface a phantom plugin entry.
+		if [ "$has_cr" = 1 ]; then
+			jq -n \
+				--argjson sls "${SLS_INFO:-{\}}" \
+				--argjson lumen "${LUMEN_INFO:-{\}}" \
+				--argjson cr "$cr_info" \
+				'{slsteam_moon:$sls, lumen:$lumen, cloudredirect:$cr}' >"$tmp" 2>/dev/null \
+				&& mv -f "$tmp" "$f" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
+		else
+			jq -n \
+				--argjson sls "${SLS_INFO:-{\}}" \
+				--argjson lumen "${LUMEN_INFO:-{\}}" \
+				'{slsteam_moon:$sls, lumen:$lumen}' >"$tmp" 2>/dev/null \
+				&& mv -f "$tmp" "$f" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
+		fi
+		return
+	fi
+	if [ "$has_cr" = 1 ]; then
 		jq -n \
 			--argjson sls "${SLS_INFO:-{\}}" \
 			--argjson lumen "${LUMEN_INFO:-{\}}" \
-			'{slsteam_moon:$sls, lumen:$lumen}' >"$f" 2>/dev/null || true
-		return
+			--argjson plugin "${PLUGIN_INFO:-{\}}" \
+			--argjson cr "$cr_info" \
+			'{slsteam_moon:$sls, lumen:$lumen, plugin:$plugin, cloudredirect:$cr}' >"$tmp" 2>/dev/null \
+			&& mv -f "$tmp" "$f" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
+	else
+		jq -n \
+			--argjson sls "${SLS_INFO:-{\}}" \
+			--argjson lumen "${LUMEN_INFO:-{\}}" \
+			--argjson plugin "${PLUGIN_INFO:-{\}}" \
+			'{slsteam_moon:$sls, lumen:$lumen, plugin:$plugin}' >"$tmp" 2>/dev/null \
+			&& mv -f "$tmp" "$f" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
 	fi
-	jq -n \
-		--argjson sls "${SLS_INFO:-{\}}" \
-		--argjson lumen "${LUMEN_INFO:-{\}}" \
-		--argjson plugin "${PLUGIN_INFO:-{\}}" \
-		'{slsteam_moon:$sls, lumen:$lumen, plugin:$plugin}' >"$f" 2>/dev/null || true
 }
 
 # Shared message for when the release host (GitHub) can't be reached — slow,
@@ -2463,6 +2510,7 @@ install_steamos_gamemode_dropin() {
 # Track, for the final notice, whether the flatpak login app got installed
 # (millennium branch only; always 0 on the main line).
 CR_FLATPAK_INSTALLED=0
+CLOUDREDIRECT_INFO=""
 
 # Records the identity of the published hook that produced $CR_SO_PATH, so a
 # re-run can tell "already current" from "an update is available" without
@@ -2633,6 +2681,72 @@ cr_write_so_stamp() {
 	else
 		rm -f "$CR_CLI_STAMP" 2>/dev/null || true
 	fi
+}
+
+# Resolve CloudRedirect release metadata from $CR_MOON_REPO for versions.json.
+# Matches the {tag, asset_at, updated_at, size, id, name, channel, source}
+# shape written for slsteam_moon, lumen, and plugin:
+#   1. Query GitHub Releases API (/releases/latest). If a cloud_redirect.so
+#      release asset is attached, use its tag + asset fingerprint directly.
+#   2. If the latest release has a tag_name without a cloud_redirect.so asset
+#      (the hook is published directly on master), keep the release tag/date
+#      and enrich id (blob sha) + size from /contents/cloud_redirect.so?ref=master.
+#   3. If no GitHub Release exists yet, fall back to the master contents blob
+#      sha/size (or the local ETag stamp if offline).
+# Always echoes a valid JSON object ("{}" on total failure); best-effort.
+cloudredirect_release_info() {
+	local rel_api="https://api.github.com/repos/${CR_MOON_REPO}/releases/latest"
+	local contents_api="https://api.github.com/repos/${CR_MOON_REPO}/contents/cloud_redirect.so?ref=master"
+	local rel_meta="" contents_meta="" info="{}" etag=""
+
+	rel_meta="$(api_get "$rel_api")" || rel_meta=""
+	if [ -n "$rel_meta" ]; then
+		info="$(printf '%s' "$rel_meta" | jq -c '
+			if (.tag_name | type) == "string" and .tag_name != "" then
+				.tag_name as $tag |
+				([ .assets[]? | select(.name | test("^cloud_redirect\\.so$"))
+				   | {tag:$tag, asset_at:.created_at, updated_at:.updated_at,
+				      size:.size, id:.id, name:.name,
+				      channel:"stable", source:"github"} ][0])
+				// ({tag:$tag, asset_at:(.published_at // .created_at),
+				     name:"cloud_redirect.so",
+				     channel:"stable", source:"github"}
+				    | with_entries(select(.value != null)))
+			else {} end' 2>/dev/null)" || info="{}"
+	fi
+
+	# If we don't have an asset id yet (no attached release asset or no release),
+	# query the master branch file entry for its Git blob SHA and size.
+	if ! printf '%s' "$info" | jq -e '.id != null' >/dev/null 2>&1; then
+		contents_meta="$(api_get "$contents_api")" || contents_meta=""
+		if [ -n "$contents_meta" ]; then
+			info="$(jq -cn --argjson base "$info" --argjson c "$contents_meta" '
+				if ($c.sha | type) == "string" and $c.sha != "" then
+					($base + {id:$c.sha, size:($c.size // null),
+					          name:"cloud_redirect.so",
+					          channel:"stable", source:"github"})
+					| with_entries(select(.value != null))
+				else $base end' 2>/dev/null)" || info="{}"
+		fi
+	fi
+
+	# Offline/rate-limited fallback: if we still lack an id, use the stored ETag
+	# from $CR_SO_STAMP (stripped of weak-etag prefix and quotes) if present.
+	if ! printf '%s' "$info" | jq -e '.id != null' >/dev/null 2>&1 && [ -s "$CR_SO_STAMP" ]; then
+		etag="$(tr -d '\r\n' < "$CR_SO_STAMP" 2>/dev/null || true)"
+		etag="${etag#W/}"
+		etag="${etag#\"}"
+		etag="${etag%\"}"
+		if [ -n "$etag" ]; then
+			info="$(jq -cn --argjson base "$info" --arg id "$etag" '
+				($base + {id:$id, name:"cloud_redirect.so",
+				          channel:"stable", source:"github"})
+				| with_entries(select(.value != null))' 2>/dev/null)" || info="{}"
+		fi
+	fi
+
+	[ -n "$info" ] || info="{}"
+	printf '%s' "$info"
 }
 
 # Ensure SLSsteam's DisableCloud matches whether cloud saves will actually
@@ -2850,6 +2964,7 @@ ensure_cloudredirect_config() {
 }
 
 install_cloudredirect() {
+	CLOUDREDIRECT_INFO=""
 	# Already installed → the user answered this question on a previous run, so
 	# don't ask again. Keep the hook current instead: update it silently when the
 	# published build differs from the deployed one, and do nothing when it
@@ -2858,6 +2973,10 @@ install_cloudredirect() {
 		if cr_hook_is_current; then
 			log_info "$(L "CloudRedirect is installed and up to date." \
 			             "CloudRedirect está instalado e atualizado.")"
+			CLOUDREDIRECT_INFO="$(read_existing_version_stamp cloudredirect)"
+			if ! printf '%s' "$CLOUDREDIRECT_INFO" | jq -e '(.tag // .id) != null' >/dev/null 2>&1; then
+				CLOUDREDIRECT_INFO="$(cloudredirect_release_info)"
+			fi
 		else
 			log_info "$(L "CloudRedirect is installed; checking for an update." \
 			             "CloudRedirect está instalado; verificando atualização.")"
@@ -2865,6 +2984,10 @@ install_cloudredirect() {
 				# Only worth scanning for the legacy CAS layout after the hook
 				# changed; the find over compatdata is slow on big libraries.
 				repair_cas_save_layout
+			fi
+			CLOUDREDIRECT_INFO="$(cloudredirect_release_info)"
+			if ! printf '%s' "$CLOUDREDIRECT_INFO" | jq -e '(.tag // .id) != null' >/dev/null 2>&1; then
+				CLOUDREDIRECT_INFO="$(read_existing_version_stamp cloudredirect)"
 			fi
 		fi
 		# Cheap and idempotent, and needed for the hook to actually receive the
@@ -2896,6 +3019,8 @@ install_cloudredirect() {
 		sync_cloud_config_with_hook
 		return 0
 	fi
+
+	CLOUDREDIRECT_INFO="$(cloudredirect_release_info)"
 
 	set_disable_cloud no
 
@@ -3159,10 +3284,6 @@ main() {
 		install_plugin
 	fi
 
-	# Record the installed release tags for the Lumen About tab (installed-vs-
-	# latest). Best-effort; never fails the install.
-	write_versions_stamp
-
 	# Game Mode is opt-in and gamescope-only. It prints its own section header
 	# (and prompts) ONLY when a gamescope session exists, so normal desktop
 	# installs see nothing here.
@@ -3172,6 +3293,12 @@ main() {
 	# itself defaults to "no" on Enter — even with --noplugin.
 	print_section "$(L "Setting up cloud saves (CloudRedirect)" "Configurando cloud saves (CloudRedirect)")"
 	install_cloudredirect
+
+	# Record the installed release tags for the Lumen About tab (installed-vs-
+	# latest) and post-update Changelog modal. Runs after install_cloudredirect
+	# so the cloudredirect stamp reflects the final installed state.
+	# Best-effort; never fails the install.
+	write_versions_stamp
 
 	print_complete
 
