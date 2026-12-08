@@ -21,6 +21,7 @@ local _INIT_APIS_LAST_MESSAGE = ""
 -- are removed. Entries that do not match are user-owned custom APIs.
 local LEGACY_BUILTIN_IDS = {
     ["https://hubcapmanifest.com/api/v1/manifest/<appid>?api_key=<moapikey>"] = "hubcap",
+    ["https://manifest.morrenus.xyz/api/v1/manifest/<appid>?api_key=<moapikey>"] = "hubcap",
     ["http://167.235.229.108/<appid>"] = "ryuu",
     ["https://api.twentytwocloud.com/download?appid=<appid>"] = "twentytwo-cloud",
     ["https://raw.githubusercontent.com/sushi-dev55-alt/sushitools-games-repo-alt/refs/heads/main/<appid>.zip"] = "sushi",
@@ -39,6 +40,8 @@ local HISTORICAL_BUILTIN_NAMES = {
 local RETIRED_BUILTIN_IDS = {
     ["twentytwo-cloud"] = true,
     ["moon-internal"] = true,
+    ["ryuu"] = true,
+    ["sushi"] = true,
 }
 
 -- validate_source_url(url) -> url, or nil + error message.
@@ -278,45 +281,11 @@ function api_manifest.init_apis()
 
     if defaults_status == "invalid" then
         return { success = false, error = "Shipped API defaults are invalid" }
-    elseif defaults and #(defaults.api_list or {}) > 0 then
-        local _, err = ensure_user_catalog()
-        if err then return { success = false, error = err } end
-        logger.log("InitApis: Reconciled shipped defaults with user API catalog")
-    else
-        local data, catalog_err = ensure_user_catalog()
-        if not data then return { success = false, error = catalog_err } end
-        local remote, err = fetch_remote_manifest()
-        if remote then
-            local existing_urls = {}
-            for _, api in ipairs(data.api_list) do
-                if api.url then existing_urls[api.url] = true end
-            end
-            local loaded = 0
-            for _, api in ipairs(remote.api_list) do
-                local id = builtin_id(api, false)
-                local checked_url = validate_source_url(api.url)
-                if not (id and RETIRED_BUILTIN_IDS[id])
-                    and checked_url and not existing_urls[checked_url] then
-                    local item = copy_table(api)
-                    item.url = checked_url
-                    item.builtin_id = nil
-                    item.custom = true
-                    item.remote = true
-                    item.removed = nil
-                    table.insert(data.api_list, item)
-                    existing_urls[checked_url] = true
-                    loaded = loaded + 1
-                end
-            end
-            if not write_user_catalog(data) then
-                return { success = false, error = "Failed to save API catalog" }
-            end
-            message = "No API's Configured, Loaded " .. tostring(loaded) .. " Free Ones :D"
-        else
-            message = "No API's Configured and failed to load free ones"
-            logger.warn("InitApis: " .. tostring(err))
-        end
     end
+
+    local _, err = ensure_user_catalog()
+    if err then return { success = false, error = err } end
+    logger.log("InitApis: Reconciled shipped defaults with user API catalog")
 
     _APIS_INIT_DONE = true
     _INIT_APIS_LAST_MESSAGE = message
@@ -334,56 +303,23 @@ function api_manifest.store_last_message(message)
 end
 
 function api_manifest.fetch_free_apis_now()
-    logger.log("LuaTools: FetchFreeApisNow invoked")
-    local remote, err = fetch_remote_manifest()
-    if not remote then
-        return { success = false, error = err }
-    end
-
+    logger.log("LuaTools: FetchFreeApisNow invoked (static remote list retired; reconciling defaults)")
     local data, catalog_err = ensure_user_catalog()
     if not data then return { success = false, error = catalog_err } end
+
+    -- Strip any legacy remote-fetched entries that point at retired built-ins
+    -- while keeping all user-added custom sources and live shipped defaults.
     local retained = {}
-    local existing_urls = {}
-
-    for _, api in ipairs(data.api_list) do
-        if api.remote ~= true then
-            table.insert(retained, api)
-            if api.url then existing_urls[api.url] = true end
-        end
-    end
-
-    local loaded = 0
-    local current_defaults = read_catalog(DEFAULT_API_PATH) or { api_list = {} }
-    local live_builtins = {}
-    local live_builtin_by_url = {}
-    for _, api in ipairs(current_defaults.api_list or {}) do
+    local live_count = 0
+    for _, api in ipairs(data.api_list or {}) do
         local id = builtin_id(api, false)
-        if id then
-            live_builtins[id] = true
-            if type(api.url) == "string" and api.url ~= "" then
-                live_builtin_by_url[api.url] = id
+        if api.remote == true and id and RETIRED_BUILTIN_IDS[id] then
+            -- Retired remote-injected built-in: drop cleanly.
+        else
+            table.insert(retained, api)
+            if api.removed ~= true and api.enabled ~= false then
+                live_count = live_count + 1
             end
-        end
-    end
-
-    for _, api in ipairs(remote.api_list) do
-        local id = builtin_id(api, false) or live_builtin_by_url[api.url]
-        local checked_url = validate_source_url(api.url)
-        if id and RETIRED_BUILTIN_IDS[id] then
-            -- Explicitly retired providers never return through remote refresh.
-        elseif id and live_builtins[id] then
-            -- The shipped copy is authoritative and already present.
-            loaded = loaded + 1
-        elseif checked_url and not existing_urls[checked_url] then
-            local item = copy_table(api)
-            item.url = checked_url
-            item.builtin_id = nil
-            item.custom = true
-            item.remote = true
-            item.removed = nil
-            table.insert(retained, item)
-            existing_urls[checked_url] = true
-            loaded = loaded + 1
         end
     end
 
@@ -391,7 +327,7 @@ function api_manifest.fetch_free_apis_now()
     if not write_user_catalog(data) then
         return { success = false, error = "Failed to save API catalog" }
     end
-    return { success = true, count = loaded }
+    return { success = true, count = live_count }
 end
 
 function api_manifest.load_api_manifest()

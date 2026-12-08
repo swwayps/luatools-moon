@@ -40,45 +40,16 @@ fixes.ALLOWED_FIX_HOSTS = {
 
 function fixes.check_for_fixes(appid)
     if type(appid) == "string" then appid = tonumber(appid) end
-    local result = {
+    -- Legacy index.luatools.work / files.luatools.work mirrors are permanently
+    -- offline (NXDOMAIN). Fail fast without network probes; official fixes are
+    -- served via lua_tools_fixes while UnFixGame backup restoration stays intact.
+    return {
         success = true,
         appid = appid,
         gameName = "Unknown Game (" .. tostring(appid) .. ")",
-        genericFix = { status = 0, available = false },
-        onlineFix = { status = 0, available = false }
+        genericFix = { status = 404, available = false },
+        onlineFix = { status = 404, available = false }
     }
-
-    local FIXES_INDEX_URL = "https://index.luatools.work/fixes-index.json"
-    local resp = http_client.get(FIXES_INDEX_URL, { timeout = 10 })
-    if resp and resp.status == 200 and resp.body then
-        local data = utils.decode_json(resp.body)
-        if type(data) == "table" then
-            local generic_url = "https://files.luatools.work/GameBypasses/" .. tostring(appid) .. ".zip"
-            local online_url = "https://files.luatools.work/OnlineFix1/" .. tostring(appid) .. ".zip"
-
-            local has_generic = false
-            for _, v in ipairs(data.genericFixes or {}) do if tonumber(v) == appid then has_generic = true break end end
-            if has_generic then
-                result.genericFix.status = 200
-                result.genericFix.available = true
-                result.genericFix.url = generic_url
-            else
-                result.genericFix.status = 404
-            end
-
-            local has_online = false
-            for _, v in ipairs(data.onlineFixes or {}) do if tonumber(v) == appid then has_online = true break end end
-            if has_online then
-                result.onlineFix.status = 200
-                result.onlineFix.available = true
-                result.onlineFix.url = online_url
-            else
-                result.onlineFix.status = 404
-            end
-        end
-    end
-
-    return result
 end
 
 -- validate_apply_target(appid, download_url, install_path, deps)

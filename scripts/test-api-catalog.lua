@@ -40,22 +40,6 @@ local files = {
                 managed = true,
                 enabled = true,
             },
-            {
-                builtin_id = "ryuu",
-                name = "Ryuu",
-                url = "http://167.235.229.108/<appid>",
-                success_code = 200,
-                unavailable_code = 404,
-                enabled = true,
-            },
-            {
-                builtin_id = "sushi",
-                name = "Sushi",
-                url = "https://raw.githubusercontent.com/sushi-dev55-alt/sushitools-games-repo-alt/refs/heads/main/<appid>.zip",
-                success_code = 200,
-                unavailable_code = 404,
-                enabled = true,
-            },
         },
     },
     -- This is what install.sh migrates from an installation made before the
@@ -194,15 +178,14 @@ local function index_of(list, name)
 end
 
 local all = api_manifest.get_all_apis().apis
-check(#all == 6, "live defaults and custom APIs are visible")
+check(#all == 4, "live defaults and custom APIs are visible (retired ryuu/sushi/twentytwo removed)")
 check(find_api(all, "TwentyTwo Cloud") == nil, "retired TwentyTwo default is removed")
 check(find_api(all, "Sadie (Hubcap)") ~= nil, "legacy Morrenus source adopts the current upstream name")
 check(find_api(all, "Morrenus") == nil, "obsolete source name is not kept as a user-visible rename")
 check(find_api(all, "Sadie (Hubcap)").enabled == false,
     "legacy Hubcap preferences survive the source identity migration")
-local migrated_ryuu = find_api(all, "Minha Ryuu")
-check(migrated_ryuu ~= nil, "renamed built-in keeps its user name")
-check(migrated_ryuu and migrated_ryuu.enabled == false, "disabled built-in stays disabled")
+check(find_api(all, "Minha Ryuu") == nil, "retired Ryuu built-in is removed even if previously renamed")
+check(find_api(all, "Sushi") == nil, "retired Sushi built-in is removed")
 check(find_api(all, "API da comunidade") ~= nil, "custom API survives reconciliation")
 check(find_api(all, "Minha SkyAPI") ~= nil,
     "non-default SkyAPI is preserved instead of treated as retired")
@@ -218,7 +201,7 @@ check(files[USER_PATH].schema_version == 2,
     "the one-time Luie ordering migration advances the catalog schema")
 
 local active = api_manifest.load_api_manifest()
-check(find_api(active, "Minha Ryuu") == nil, "disabled API is excluded from downloads")
+check(find_api(active, "Minha Ryuu") == nil, "retired API is excluded from downloads")
 check(find_api(active, "API da comunidade") ~= nil, "enabled custom API is used for downloads")
 
 for _, api in ipairs(files[USER_PATH].api_list) do
@@ -235,7 +218,7 @@ hubcap_api_key = ""
 local source_status = api_manifest.get_api_list().apis
 local hubcap_status = find_api(source_status, "Sadie (Hubcap)")
 local custom_key_status = find_api(source_status, "Custom key source")
-local keyless_status = find_api(source_status, "Sushi")
+local keyless_status = find_api(source_status, "API da comunidade")
 check(hubcap_status and hubcap_status.needsKey == true and hubcap_status.locked == true,
     "Hubcap remains visible and locked when its key is missing")
 check(custom_key_status and custom_key_status.needsKey == true and custom_key_status.locked == true,
@@ -332,17 +315,19 @@ for _, api in ipairs(files[USER_PATH].api_list) do
 end
 check(hubcap_state and hubcap_state.removed == true, "built-in removal is saved as a tombstone")
 
-files[DEFAULT_PATH].api_list[3].url = "https://new-ryuu.invalid/<appid>"
-all = api_manifest.get_all_apis().apis
-local ryuu = find_api(all, "Minha Ryuu")
-check(ryuu and ryuu.url == "https://new-ryuu.invalid/<appid>", "updated built-in URL comes from shipped defaults")
-check(ryuu and ryuu.enabled == false, "built-in preferences survive a default URL update")
-
+-- FetchFreeApisNow must return cleanly without hitting the retired remote list
+-- or resurrecting dead built-ins (ryuu, sushi, twentytwo-cloud), while keeping
+-- user custom APIs intact.
 remote_manifest = {
     api_list = {
         {
             name = "Ryuu",
-            url = files[DEFAULT_PATH].api_list[3].url,
+            url = "http://167.235.229.108/<appid>",
+            enabled = true,
+        },
+        {
+            name = "Sushi",
+            url = "https://raw.githubusercontent.com/sushi-dev55-alt/sushitools-games-repo-alt/refs/heads/main/<appid>.zip",
             enabled = true,
         },
         {
@@ -350,43 +335,17 @@ remote_manifest = {
             url = "https://api.twentytwocloud.com/download?appid=<appid>",
             enabled = true,
         },
-        {
-            name = "Free remota",
-            url = "https://remote.invalid/<appid>",
-            enabled = true,
-        },
-        {
-            builtin_id = "community-feed",
-            name = "Feed comunitário",
-            url = "https://community-feed.invalid/<appid>",
-            enabled = true,
-        },
-        {
-            name = "Remote without placeholder",
-            url = "https://remote.invalid/all.zip",
-            enabled = true,
-        },
-        {
-            name = "Remote with userinfo",
-            url = "https://remote-reader@evil.invalid/<appid>",
-            enabled = true,
-        },
     },
 }
 local fetched = api_manifest.fetch_free_apis_now()
 all = api_manifest.get_all_apis().apis
-check(fetched.success and fetched.count == 3, "fetch reports live built-in and imported remote APIs")
-check(find_api(all, "Free remota") ~= nil, "fetch adds a new remote API without replacing custom APIs")
-check(find_api(all, "Feed comunitário") ~= nil,
-    "fetch imports an unknown builtin_id as a custom remote API")
-check(find_api(all, "Remote without placeholder") == nil,
-    "fetch rejects a remote source without the appid placeholder")
-check(find_api(all, "Remote with userinfo") == nil,
-    "fetch rejects a remote source with userinfo")
+check(fetched.success == true and type(fetched.count) == "number",
+    "fetch_free_apis_now returns cleanly without remote manifest dependency")
 check(find_api(all, "API da comunidade") ~= nil, "fetch preserves existing custom APIs")
 check(find_api(all, "Minha SkyAPI") ~= nil, "fetch preserves the user's non-default SkyAPI")
-check(find_api(all, "TwentyTwo Cloud") == nil, "fetch cannot reintroduce a retired built-in")
-check(find_api(all, "Ryuu") == nil, "fetch does not duplicate a renamed built-in with a current URL")
+check(find_api(all, "TwentyTwo Cloud") == nil, "fetch cannot reintroduce TwentyTwo Cloud")
+check(find_api(all, "Ryuu") == nil, "fetch cannot reintroduce retired Ryuu")
+check(find_api(all, "Sushi") == nil, "fetch cannot reintroduce retired Sushi")
 
 files[DEFAULT_PATH] = copy(shipped_defaults)
 files[USER_PATH] = nil
@@ -433,8 +392,8 @@ files[LEGACY_PATH] = nil
 remote_manifest = {
     api_list = {
         {
-            name = "Sadie (Hubcap)",
-            url = "https://hubcapmanifest.com/api/v1/manifest/<appid>?api_key=<moapikey>",
+            name = "Ryuu",
+            url = "http://167.235.229.108/<appid>",
             enabled = true,
         },
         {
@@ -445,12 +404,12 @@ remote_manifest = {
     },
 }
 local fallback_manifest = dofile("plugin/backend/api_manifest.lua")
-fallback_manifest.init_apis()
-check(find_api(files[USER_PATH].api_list, "TwentyTwo Cloud") == nil,
-    "missing defaults fallback does not persist a retired remote API")
-active = fallback_manifest.load_api_manifest()
-check(find_api(active, "Sadie (Hubcap)") ~= nil,
-    "missing defaults fallback keeps a fetched API across reconciliation")
+local init_res = fallback_manifest.init_apis()
+check(init_res.success == true,
+    "init_apis succeeds cleanly even when defaults are empty without remote fetch")
+check(find_api(files[USER_PATH].api_list, "TwentyTwo Cloud") == nil
+    and find_api(files[USER_PATH].api_list, "Ryuu") == nil,
+    "empty defaults never inject retired remote APIs")
 
 if failures > 0 then
     print("\n" .. failures .. " CHECK(S) FAILED")

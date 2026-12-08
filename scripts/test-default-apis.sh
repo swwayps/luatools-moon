@@ -14,14 +14,16 @@ with open(sys.argv[1], encoding="utf-8") as source:
 expected = [
     ("hubcap", "Sadie (Hubcap)", "https://hubcapmanifest.com/api/v1/manifest/<appid>?api_key=<moapikey>"),
     ("luie", "Luie", None),
-    ("ryuu", "Ryuu", "http://167.235.229.108/<appid>"),
-    ("sushi", "Sushi", "https://raw.githubusercontent.com/sushi-dev55-alt/sushitools-games-repo-alt/refs/heads/main/<appid>.zip"),
 ]
 actual = [(entry.get("builtin_id"), entry["name"], entry.get("url")) for entry in entries]
 if actual != expected:
     raise SystemExit(f"default APIs differ: expected {expected}, got {actual}")
 if any("twentytwocloud.com" in entry.get("url", "").lower() for entry in entries):
     raise SystemExit("removed TwentyTwo Cloud endpoint returned to the defaults")
+if any("167.235.229.108" in entry.get("url", "").lower() or entry.get("builtin_id") == "ryuu" for entry in entries):
+    raise SystemExit("retired Ryuu direct endpoint returned to the defaults")
+if any("sushi-dev55-alt" in entry.get("url", "").lower() or entry.get("builtin_id") == "sushi" for entry in entries):
+    raise SystemExit("retired Sushi endpoint returned to the defaults")
 if any("skyflarefox" in entry.get("url", "").lower() for entry in entries):
     raise SystemExit("SkyAPI is live but must not be a default source")
 if any((entry.get("builtin_id") != "luie" and

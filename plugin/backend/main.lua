@@ -592,14 +592,20 @@ function RemoveApi(params, contentScriptQuery)
     return json_ok(res)
 end
 
-function RenameApi(params, contentScriptQuery)
+function RenameApi(arg1, arg2, arg3)
+    -- Lumen/Millennium sorts JS keys alphabetically:
+    -- { old_name, new_name, contentScriptQuery } -> (contentScriptQuery, new_name, old_name).
+    -- Also support table payloads and legacy 2-arg positional (old_name, new_name).
     local old_name, new_name
-    if type(params) == "table" then
-        new_name = params.new_name
-        old_name = params.old_name or params.apiName or params.name
+    if type(arg1) == "table" then
+        new_name = arg1.new_name
+        old_name = arg1.old_name or arg1.apiName or arg1.name
+    elseif arg3 ~= nil then
+        new_name = arg2
+        old_name = arg3
     else
-        -- If somehow positional
-        old_name = params
+        old_name = arg1
+        new_name = arg2
     end
     local ok, res = pcall(api_manifest.rename_api, tostring(old_name or ""), tostring(new_name or ""))
     if not ok then return json_err(res) end
@@ -1299,51 +1305,9 @@ function CancelApplyFix(appid)
 end
 
 function ResolveOnlineFix(appid, contentScriptQuery, gameName)
-    -- Millennium sorts JS keys: { appid, contentScriptQuery, gameName }.
-    if type(appid) == "table" then
-        gameName = appid.gameName; appid = appid.appid
-    end
-    local ok, res = pcall(function()
-        local onlinefix = require("onlinefix")
-        -- The mirror is a third party and its response time varies wildly (0.3s
-        -- from one machine, 23s from another at the same moment). This handler
-        -- runs inside Lumen's single-threaded loop, so a slow mirror used to
-        -- freeze every other RPC — a Crack/Bypass click just queued behind it.
-        -- onlinefix.fetch_index caches, bounds the wait, and prefers a stale
-        -- index over hanging. See scripts/test-onlinefix.lua (X1..X10).
-        local cache_path = paths.backend_path("data/onlinefix_index.json")
-        local body = onlinefix.fetch_index({
-            get = function(url, opts) return http_client.get(url, opts) end,
-            read = function()
-                local raw = m_utils.read_file(cache_path)
-                if not raw or raw == "" then return nil end
-                local ok_decode, decoded = pcall(cjson.decode, raw)
-                if not ok_decode or type(decoded) ~= "table" then return nil end
-                return decoded
-            end,
-            write = function(index_body)
-                local ok_encode, encoded = pcall(cjson.encode,
-                    { at = os.time(), body = index_body })
-                if ok_encode then m_utils.write_file(cache_path, encoded) end
-                return true
-            end,
-        })
-        if not body then
-            error("online-fix index unavailable")
-        end
-        local entry = onlinefix.find_fix(body, tostring(gameName or ""))
-        if not entry then
-            return { success = true, found = false }
-        end
-        return {
-            success = true,
-            found = true,
-            url = "https://api.perondepot.xyz/all/" .. entry.href,
-            name = entry.name,
-        }
-    end)
-    if not ok then return json_err(res) end
-    return json_ok(res)
+    -- api.perondepot.xyz is permanently offline (NXDOMAIN). Fail fast in 0ms
+    -- without touching the network or freezing Lumen's single-threaded loop.
+    return json_ok({ success = true, found = false, retired = true })
 end
 
 function IsCompatToolForced(appid, contentScriptQuery)
@@ -1371,9 +1335,28 @@ function UninstallFix(appid)
     return json_ok(res)
 end
 
-function UnFixGame(appid, installPath, fixDate)
+function UnFixGame(appid, arg2, arg3, arg4)
+    -- Lumen/Millennium sorts JS keys alphabetically:
+    --   { appid, contentScriptQuery, installPath } -> (appid, "", installPath)
+    --   { appid, contentScriptQuery, fixDate, installPath } -> (appid, "", fixDate, installPath)
+    -- Also support table payloads and legacy positional (appid, installPath, fixDate).
+    local installPath, fixDate
     if type(appid) == "table" then
-        installPath = appid.installPath; fixDate = appid.fixDate; appid = appid.appid
+        installPath = appid.installPath
+        fixDate = appid.fixDate
+        appid = appid.appid
+    elseif arg4 ~= nil then
+        fixDate = arg3
+        installPath = arg4
+    elseif arg3 ~= nil then
+        if arg2 == nil or arg2 == "" then
+            installPath = arg3
+        else
+            installPath = arg2
+            fixDate = arg3
+        end
+    elseif type(arg2) == "string" and arg2 ~= "" then
+        installPath = arg2
     end
     appid = lua_tools_domain.positive_appid(appid)
     if not appid then return json_err("invalid appid") end
@@ -1705,12 +1688,20 @@ function GetAvailableLocales()
     return json_ok({ success = true, locales = locs })
 end
 
-function GetTranslations(language)
-    -- Handle both {language="en"} table and plain string argument
-    if type(language) == "table" then
-        language = language.language or language.lang
+function GetTranslations(contentScriptQuery, language)
+    -- Lumen/Millennium sorts JS keys alphabetically:
+    -- { language, contentScriptQuery } -> (contentScriptQuery, language).
+    -- Also accept a table payload or a single positional language string.
+    if type(contentScriptQuery) == "table" then
+        language = contentScriptQuery.language or contentScriptQuery.lang or language
+    elseif (type(language) ~= "string" or language == "")
+        and type(contentScriptQuery) == "string" and contentScriptQuery ~= "" then
+        language = contentScriptQuery
     end
-    language = tostring(language or locales_mod.DEFAULT_LOCALE)
+    if type(language) ~= "string" or language == "" then
+        language = locales_mod.DEFAULT_LOCALE
+    end
+    language = tostring(language)
 
     local ok, strings = pcall(function()
         return locales_mod.get_locale_manager():get_locale_strings(language)

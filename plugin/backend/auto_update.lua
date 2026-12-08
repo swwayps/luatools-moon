@@ -207,12 +207,19 @@ function auto_update.check_for_updates_now()
             guard.shell_quote(paths.get_plugin_dir()))
     end
 
-    m_utils.exec(cmd)
+    local out, ok = m_utils.exec(cmd)
 
     if fs.exists(pending_zip) then fs.remove(pending_zip) end
     if is_windows then
         local temp_ps1 = fs.join(paths.get_backend_dir(), "temp_updater.ps1")
         if fs.exists(temp_ps1) then fs.remove(temp_ps1) end
+    end
+
+    local exec_failed = (ok == false)
+        or (ok == nil and (out == false or (type(out) == "number" and out ~= 0)))
+    if exec_failed then
+        logger.warn("LuaTools: self-update command failed")
+        return { success = false, error = "Failed to download or apply update" }
     end
 
     local msg = "LuaTools updated to " .. latest_version .. ". Please restart Steam."

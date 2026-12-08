@@ -6,11 +6,16 @@ package.path = "plugin/backend/?.lua;" .. package.path
 
 local executed
 local mode = "mirror-only"
+local exec_should_fail = false
 
 package.preload["utils"] = function()
   return {
     getenv = function() return nil end,
-    exec = function(command) executed = command; return 0 end,
+    exec = function(command)
+      executed = command
+      if exec_should_fail then return "curl failed", false end
+      return "", true
+    end,
     write_file = function() return true end,
     read_file = function() return "" end,
   }
@@ -144,5 +149,10 @@ check("GitHub asset download keeps the mirror as a transfer fallback",
 check("transfer fallback verifies the mirrored archive",
   executed and executed:find("sha256sum", 1, true) ~= nil
     and executed:find(string.rep("a", 64), 1, true) ~= nil)
+
+exec_should_fail = true
+result = auto_update.check_for_updates_now()
+check("failed update command propagates success=false instead of false success",
+  result.success == false and type(result.error) == "string" and result.error ~= "")
 
 os.exit(failures == 0 and 0 or 1)

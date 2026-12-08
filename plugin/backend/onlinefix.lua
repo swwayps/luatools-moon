@@ -121,50 +121,18 @@ function onlinefix.find_fix(html, game_name)
   return nil
 end
 
--- fetch_index(deps) -> body|nil, source
--- Get the mirror's index, cheaply and with a hard ceiling on how long it may
--- take. This matters more than it looks: the plugin backend runs inside Lumen's
--- SINGLE-THREADED loop, so every second spent waiting on this third party is a
--- second in which no other RPC is answered. A mirror answering in 23s (measured)
--- used to freeze the whole Fixes Menu — a click on Crack/Bypass simply queued
--- behind it. So: serve a fresh cache without any request, bound the retries by a
--- total time budget, and prefer a stale copy over hanging.
---
--- deps = { get(url, opts), now(), read() -> {body=, at=}, write(body), ttl, budget }
-onlinefix.INDEX_URL = "https://api.perondepot.xyz/all/"
-onlinefix.INDEX_TTL = 600      -- seconds a cached index stays fresh
-onlinefix.INDEX_BUDGET = 12    -- seconds of wall clock this call may consume
-onlinefix.INDEX_TIMEOUT = 6    -- seconds per attempt
+-- fetch_index(deps) -> nil, "retired"
+-- api.perondepot.xyz is permanently offline (NXDOMAIN). Never attempt live
+-- network fetches or retry loops here, which previously froze Lumen's
+-- single-threaded event loop for up to 12 seconds. Fail fast in 0ms.
+onlinefix.INDEX_URL = nil
+onlinefix.RETIRED = true
+onlinefix.INDEX_TTL = 600
+onlinefix.INDEX_BUDGET = 0
+onlinefix.INDEX_TIMEOUT = 0
 
 function onlinefix.fetch_index(deps)
-  deps = deps or {}
-  local now = deps.now or function() return os.time() end
-  local ttl = deps.ttl or onlinefix.INDEX_TTL
-  local budget = deps.budget or onlinefix.INDEX_BUDGET
-
-  local cached = deps.read and deps.read() or nil
-  local started = now()
-  if type(cached) == "table" and cached.body and cached.body ~= ""
-      and type(cached.at) == "number" and (started - cached.at) < ttl then
-    return cached.body, "cache"
-  end
-
-  if deps.get then
-    repeat
-      local resp = deps.get(onlinefix.INDEX_URL, { timeout = onlinefix.INDEX_TIMEOUT })
-      if type(resp) == "table" and resp.status == 200 and resp.body and resp.body ~= "" then
-        if deps.write then deps.write(resp.body) end
-        return resp.body, "network"
-      end
-    until (now() - started) >= budget
-  end
-
-  -- Unreachable or too slow: a stale index still answers the question for every
-  -- fix that already existed, which beats a spinner that never resolves.
-  if type(cached) == "table" and cached.body and cached.body ~= "" then
-    return cached.body, "stale"
-  end
-  return nil, "unavailable"
+  return nil, "retired"
 end
 
 return onlinefix

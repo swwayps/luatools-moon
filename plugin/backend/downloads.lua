@@ -312,10 +312,15 @@ end
 function downloads.start_add_via_luatools_source(appid, source_name)
     if type(appid) == "string" then appid = tonumber(appid) end
     if not appid then return { success = false, error = "Invalid appid" } end
-    if tostring(source_name or ""):lower() ~= "luie" then
+    local raw_name = tostring(source_name or "")
+    local normalized_name = raw_name:lower() == "luie" and "Luie" or raw_name
+    local is_valid = lua_tools_manifest.is_valid_source_name
+        and lua_tools_manifest.is_valid_source_name(normalized_name)
+        or (normalized_name ~= "" and normalized_name:match("^[A-Za-z0-9._-]+$") ~= nil)
+    if not is_valid then
         return { success = false, error = "Unknown managed source" }
     end
-    local candidate, candidate_error = lua_tools_manifest.download_candidate(appid)
+    local candidate, candidate_error = lua_tools_manifest.download_candidate(appid, normalized_name)
     if not candidate then
         return {
             success = false,
@@ -324,9 +329,9 @@ function downloads.start_add_via_luatools_source(appid, source_name)
         }
     end
     local record = table.concat({
-        "0", "Luie", candidate.url, tostring(candidate.successCode or 200), candidate.bearer,
+        "0", normalized_name, candidate.url, tostring(candidate.successCode or 200), candidate.bearer,
     }, "\0") .. "\0"
-    return _start_smart_records(appid, { record }, "Luie")
+    return _start_smart_records(appid, { record }, normalized_name)
 end
 
 function downloads.check_apis_for_app(appid)
@@ -361,18 +366,38 @@ function downloads.check_apis_for_app(appid)
         end
 
         if api.builtin_id == "luie" then
-            local status = lua_tools_manifest.check(appid)
+            local check_fn = lua_tools_manifest.check_all or lua_tools_manifest.check
+            local status = type(check_fn) == "function" and check_fn(appid) or {
+                available = false, locked = false, status = "unavailable",
+            }
             local limit_code = source_limits.classify(nil, status.status)
-            table.insert(results, {
-                name = name,
-                available = status.available == true and not limit_code,
-                managed = true,
-                needsLogin = true,
-                locked = status.locked == true,
-                status = status.status,
-                errorCode = limit_code,
-                error = source_limits.message(limit_code, name),
-            })
+            local available_sources = type(status.availableSources) == "table"
+                and status.availableSources or nil
+            if not limit_code and available_sources and #available_sources > 0 then
+                for _, src_name in ipairs(available_sources) do
+                    table.insert(results, {
+                        name = src_name,
+                        sourceName = src_name,
+                        available = true,
+                        managed = true,
+                        needsLogin = true,
+                        locked = false,
+                        status = "available",
+                    })
+                end
+            else
+                table.insert(results, {
+                    name = name,
+                    sourceName = name,
+                    available = status.available == true and not limit_code,
+                    managed = true,
+                    needsLogin = true,
+                    locked = status.locked == true,
+                    status = status.status,
+                    errorCode = limit_code,
+                    error = source_limits.message(limit_code, name),
+                })
+            end
             goto continue
         end
 
@@ -397,14 +422,23 @@ function downloads.check_apis_for_app(appid)
             end
         else
             local success = false
-            local resp = http_client.head(url, { headers = { ["User-Agent"] = config.USER_AGENT }, timeout = 5 })
+            local allow_http = url:match("^http://") ~= nil
+            local resp = http_client.head(url, {
+                headers = { ["User-Agent"] = config.USER_AGENT },
+                timeout = 5,
+                allow_http = allow_http,
+            })
             limit_code = type(resp) == "table"
                 and source_limits.classify(resp.status, resp.body) or nil
             if not limit_code and resp and resp.status == success_code then
                 success = true
             elseif not limit_code then
                 -- Fallback to GET if HEAD fails
-                local get_resp = http_client.get(url, { headers = { ["User-Agent"] = config.USER_AGENT }, timeout = 5 })
+                local get_resp = http_client.get(url, {
+                    headers = { ["User-Agent"] = config.USER_AGENT },
+                    timeout = 5,
+                    allow_http = allow_http,
+                })
                 limit_code = type(get_resp) == "table"
                     and source_limits.classify(get_resp.status, get_resp.body) or nil
                 if not limit_code and get_resp and get_resp.status == success_code then
@@ -552,24 +586,121 @@ local function _write_coverage(appid, coverage_file)
         #coverage_lines > 0 and (table.concat(coverage_lines, "\n") .. "\n") or "") ~= false
 end
 
+local function _hubcap_fast_available(appid, hubcap_api_key, success_code)
+    if type(http_client.get) ~= "function" then return nil end
+    local status_url = "https://hubcapmanifest.com/api/v1/status/" .. tostring(appid)
+        .. "?api_key=" .. tostring(hubcap_api_key)
+    local ok_status, resp = pcall(http_client.get, status_url, {
+        headers = { ["User-Agent"] = config.USER_AGENT },
+        timeout = 5,
+    })
+    if not ok_status or type(resp) ~= "table" then return false end
+    local limit_code = source_limits.classify(resp.status, resp.body)
+    if limit_code or resp.status ~= (success_code or 200) then
+        return false
+    end
+
+    local stats_url = "https://hubcapmanifest.com/api/v1/user/stats?api_key="
+        .. tostring(hubcap_api_key)
+    local ok_stats, stats_resp = pcall(http_client.get, stats_url, {
+        headers = { ["User-Agent"] = config.USER_AGENT },
+        timeout = 5,
+    })
+    if ok_stats and type(stats_resp) == "table" then
+        if stats_resp.status == 401 or stats_resp.status == 403 or stats_resp.status == 429 then
+            return false
+        end
+        if stats_resp.status == 200 and type(stats_resp.body) == "string" and stats_resp.body ~= "" then
+            local ok_dec, stats = pcall(cjson.decode, stats_resp.body)
+            if ok_dec and type(stats) == "table"
+                and type(stats.daily_usage) == "number"
+                and type(stats.daily_limit) == "number"
+                and stats.daily_usage >= stats.daily_limit then
+                return false
+            end
+        end
+    end
+    return true
+end
+
 local function _smart_records_for_app(appid)
     local apis = api_manifest.load_api_manifest()
     if not apis or #apis == 0 then return nil, "No APIs available" end
     local hubcap_api_key = _get_hubcap_api_key()
+    local has_hubcap_key = tostring(hubcap_api_key or ""):match("%S") ~= nil
+
+    -- Prioritize Sadie (Hubcap) direct user-key source when configured and
+    -- both /status/{appid} and user quota report available, avoiding an
+    -- unnecessary check_apis round-trip.
+    local hubcap_checked_unavailable = false
+    if has_hubcap_key then
+        for _, api in ipairs(apis) do
+            if _is_hubcap_api(api) then
+                local credential_state = api_manifest.get_api_credential_state(api, hubcap_api_key)
+                local template = tostring(api.url or ""):gsub("%z", "")
+                if not credential_state.locked and template ~= "" then
+                    local success_code = tonumber(api.success_code) or 200
+                    local fast_ok = _hubcap_fast_available(appid, hubcap_api_key, success_code)
+                    if fast_ok == true then
+                        local name = tostring(api.name or "Sadie (Hubcap)"):gsub("%z", "")
+                        local direct_url = template:gsub("<moapikey>", hubcap_api_key):gsub("<appid>", tostring(appid))
+                        return {
+                            table.concat({
+                                "0", name, direct_url, tostring(success_code), "",
+                            }, "\0") .. "\0",
+                        }
+                    elseif fast_ok == false then
+                        hubcap_checked_unavailable = true
+                    end
+                end
+                break
+            end
+        end
+    end
+
     local records = {}
-    for index, api in ipairs(apis) do
+    for _, api in ipairs(apis) do
         local name = tostring(api.name or "Unknown"):gsub("%z", "")
         local template = tostring(api.url or ""):gsub("%z", "")
         local credential_state = api_manifest.get_api_credential_state(api, hubcap_api_key)
         local skip = credential_state.locked
+        if _is_hubcap_api(api) and hubcap_checked_unavailable then
+            goto continue
+        end
         if api.builtin_id == "luie" then
             if not skip then
-                local candidate = lua_tools_manifest.download_candidate(appid)
-                if candidate then
-                    records[#records + 1] = table.concat({
-                        tostring(index - 1), name, candidate.url,
-                        tostring(candidate.successCode or 200), candidate.bearer,
-                    }, "\0") .. "\0"
+                local added = false
+                local check_fn = lua_tools_manifest.check_all or lua_tools_manifest.check
+                if type(check_fn) == "function" then
+                    local ok_chk, status = pcall(check_fn, appid)
+                    if ok_chk and type(status) == "table" then
+                        local available_sources = type(status.availableSources) == "table"
+                            and status.availableSources or nil
+                        if available_sources and #available_sources > 0 then
+                            for _, src_name in ipairs(available_sources) do
+                                local candidate = lua_tools_manifest.download_candidate(appid, src_name)
+                                if candidate then
+                                    records[#records + 1] = table.concat({
+                                        tostring(#records), src_name, candidate.url,
+                                        tostring(candidate.successCode or 200), candidate.bearer,
+                                    }, "\0") .. "\0"
+                                    added = true
+                                end
+                            end
+                        elseif type(status.sources) == "table" and next(status.sources) ~= nil then
+                            -- check_apis answered cleanly with no available sources.
+                            added = true
+                        end
+                    end
+                end
+                if not added and type(lua_tools_manifest.download_candidate) == "function" then
+                    local candidate = lua_tools_manifest.download_candidate(appid, "Luie")
+                    if candidate then
+                        records[#records + 1] = table.concat({
+                            tostring(#records), name, candidate.url,
+                            tostring(candidate.successCode or 200), candidate.bearer,
+                        }, "\0") .. "\0"
+                    end
                 end
             end
             goto continue
@@ -583,7 +714,7 @@ local function _smart_records_for_app(appid)
         end
         if not skip then
             records[#records + 1] = table.concat({
-                tostring(index - 1), name, template:gsub("<appid>", tostring(appid)),
+                tostring(#records), name, template:gsub("<appid>", tostring(appid)),
                 tostring(tonumber(api.success_code) or 200), "",
             }, "\0") .. "\0"
         end

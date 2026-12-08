@@ -21,16 +21,16 @@ local function check(name, cond)
   else io.write("FAIL " .. name .. "\n"); failures = failures + 1 end
 end
 
--- ── the online-fix mirror serves https, so nothing reaches it over http ──────
+-- ── the dead online-fix mirror is retired ───────────────────────────────────
 do
   package.loaded.http_client = { get = function() return nil end }
   package.loaded.plugin_logger = { log = function() end, warn = function() end }
   package.loaded.plugin_utils = { decode_json = function() return {} end }
   local onlinefix = dofile("plugin/backend/onlinefix.lua")
-  check("T1 the online-fix index is fetched over https",
-    tostring(onlinefix.INDEX_URL):sub(1, 8) == "https://")
-  check("T2 the online-fix index still points at the same mirror",
-    tostring(onlinefix.INDEX_URL):find("api.perondepot.xyz", 1, true) ~= nil)
+  check("T1 the dead online-fix mirror is marked retired",
+    onlinefix.RETIRED == true and onlinefix.INDEX_URL == nil)
+  check("T2 onlinefix.fetch_index fails fast without touching the network",
+    select(1, onlinefix.fetch_index({ get = function() error("must not fetch") end })) == nil)
 end
 
 do

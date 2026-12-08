@@ -3892,7 +3892,7 @@
       // Grid placement only: a flex-basis here made the featured card overflow
       // its track and drag the whole row out of alignment.
       next.style.gridColumn = "1";
-      next.style.gridRow = "1 / 4";
+      next.style.gridRow = "1 / 3";
       next.style.position = "relative";
       next.style.padding = "26px 22px";
       next.style.gap = "12px";
@@ -3935,56 +3935,6 @@
       categoryRow.appendChild(categoryMenu);
     }
     drawOfficialSection();
-
-    let fallbackOnlineSection = createFixButton(
-      lt("Online Fix · No login"),
-      lt("Fallback mirror. Fixes may be outdated; prefer lua.tools Fixes when available."),
-      "fa-globe", data.fallbackOnlineApplied ? true : false, function (e) { e.preventDefault(); },
-    );
-    if (data.fallbackOnlineApplied) markFixApplied(fallbackOnlineSection);
-    fallbackOnlineSection.style.gridColumn = "2";
-    fallbackOnlineSection.style.gridRow = "1";
-    columnsContainer.appendChild(fallbackOnlineSection);
-    const replaceFallbackOnline = function (available, url) {
-      const next = createFixButton(
-        lt("Online Fix · No login"),
-        lt("Fallback mirror. Fixes may be outdated; prefer lua.tools Fixes when available."),
-        "fa-globe", data.fallbackOnlineApplied ? true : (available ? null : false), function (e) {
-          e.preventDefault();
-          if (!available || !url || !isGameInstalled) return;
-          const proceed = function () {
-            applyFix(data.appid, url, lt("Online Fix · No login"), data.gameName, overlay,
-              "online_fix_fallback");
-          };
-          if (storePageLooksNativeLinux()) {
-            Millennium.callServerMethod("luatools", "IsCompatToolForced", {
-              appid: data.appid, contentScriptQuery: "",
-            }).then(function (response) {
-              const compat = typeof response === "string" ? JSON.parse(response) : response;
-              if (compat && compat.success && compat.forced) proceed();
-              else ShowLuaToolsAlert("LuaTools", lt(
-                "This fix contains Windows files. Force a Proton compatibility tool in the game's Properties before applying it."));
-            }).catch(function () {});
-          } else proceed();
-        },
-      );
-      next.style.gridColumn = "2";
-      next.style.gridRow = "1";
-      if (data.fallbackOnlineApplied) markFixApplied(next);
-      if (fallbackOnlineSection.parentNode) {
-        fallbackOnlineSection.parentNode.replaceChild(next, fallbackOnlineSection);
-      }
-      fallbackOnlineSection = next;
-    };
-    if (isGameInstalled) {
-      Millennium.callServerMethod("luatools", "ResolveOnlineFix", {
-        appid: data.appid, gameName: data.gameName || "", contentScriptQuery: "",
-      }).then(function (response) {
-        const found = typeof response === "string" ? JSON.parse(response) : response;
-        replaceFallbackOnline(!!(found && found.success && found.found && found.url),
-          found && found.url);
-      }).catch(function () { replaceFallbackOnline(false, null); });
-    }
 
     const aioSection = createFixButton(
       lt("Spacewar Simulation"),
@@ -4029,7 +3979,7 @@
       },
     );
     aioSection.style.gridColumn = "2";
-    aioSection.style.gridRow = "2";
+    aioSection.style.gridRow = "1";
     if (data.spacewarApplied) markFixApplied(aioSection);
     columnsContainer.appendChild(aioSection);
     if (!isGameInstalled) {
@@ -4065,7 +4015,7 @@
     );
     columnsContainer.appendChild(unfixSection);
     unfixSection.style.gridColumn = "2";
-    unfixSection.style.gridRow = "3";
+    unfixSection.style.gridRow = "2";
     if (!isGameInstalled) {
       unfixSection.style.opacity = "0.5";
       unfixSection.style.cursor = "not-allowed";
@@ -10060,7 +10010,7 @@
                   (source.name === "Luie" && !url)
                   ? Millennium.callServerMethod(
                     "luatools", "StartAddViaLuaToolsSource", {
-                      appid, sourceName: source.name, contentScriptQuery: "",
+                      appid, sourceName: source.sourceName || source.name, contentScriptQuery: "",
                     })
                   : Millennium.callServerMethod(
                     "luatools", "StartAddViaLuaToolsFromUrl", {
@@ -10093,7 +10043,8 @@
                   startPolling(appid, onFailedCallback);
                 }).catch(function (error) {
                   runState.inProgress = false;
-                  if (status) status.textContent = lt("Error: {error}").replace(
+                  const statusEl = document.querySelector(".luatools-overlay .luatools-status");
+                  if (statusEl) statusEl.textContent = lt("Error: {error}").replace(
                     "{error}", error && error.message ? error.message : String(error));
                 });
               };
@@ -10148,9 +10099,10 @@
                     .then((res) => {
                       if (
                         res &&
-                        res.detail === "API key not found or expired"
+                        (res.errorType === "rejected" ||
+                          res.detail === "API key not found or expired")
                       ) {
-                        // 401 - invalid or expired key
+                        // 401/403 - invalid or expired key
                         showLuaToolsPlayableWarning(
                           lt(
                             "Your Hubcap API key is invalid or expired. Please check it in the settings or regenerate it on the Hubcap website.",
@@ -10163,12 +10115,16 @@
                         runState.inProgress = false;
                       } else if (
                         res &&
-                        typeof res.detail === "string" &&
-                        res.detail.startsWith("Daily limit reached")
+                        (res.status === 429 ||
+                          (typeof res.detail === "string" &&
+                            res.detail.startsWith("Daily limit reached")))
                       ) {
-                        // 429 - daily limit exhausted
+                        // 429 - rate limit / daily limit exhausted
                         showLuaToolsPlayableWarning(
-                          sourceLimitMessage("daily_limit", "Sadie (Hubcap)"),
+                          sourceLimitMessage(
+                            res.status === 429 ? "rate_limited" : "daily_limit",
+                            "Sadie (Hubcap)",
+                          ),
                           function () {
                             showSettingsManagerPopup(false, null);
                           },

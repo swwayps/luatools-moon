@@ -144,76 +144,23 @@ do
     of.normalize("GTA III") ~= of.normalize("GTA III DE"))
 end
 
--- ── index fetch: cache + a bounded time budget ─────────────────────────────
--- The mirror is a third party and can take tens of seconds to answer (measured
--- 23s from one machine while another got 0.3s at the same moment). The plugin
--- backend runs inside Lumen's single-threaded loop, so every second spent here
--- is a second in which NO other RPC is served — a slow mirror froze the whole
--- Fixes Menu. Hence: serve from cache when fresh, spend a bounded amount of time
--- when not, and fall back to a stale copy rather than hanging.
+-- ── index fetch: retired dead mirror fails fast in 0ms ───────────────────────
 do
-  local function harness(opts)
-    opts = opts or {}
-    local clock = opts.start or 1000
-    local state = {gets = 0, written = nil, sleeps = 0}
-    local deps = {
-      now = function() return clock end,
-      get = function(_, o)
-        state.gets = state.gets + 1
-        state.last_timeout = o and o.timeout
-        clock = clock + (opts.cost or 1)
-        local reply = opts.replies and opts.replies[state.gets]
-        if reply == nil then reply = opts.reply end
-        return reply
-      end,
-      read = function() return opts.cached end,
-      write = function(body) state.written = body; return true end,
-      ttl = opts.ttl or 600,
-      budget = opts.budget or 12,
-    }
-    return deps, state
-  end
-
-  local OK = {status = 200, body = "<html>fresh</html>"}
-
-  local deps, state = harness({reply = OK})
-  local body, from = of.fetch_index(deps)
-  check("X1 a cold cache fetches", body == OK.body and from == "network")
-  check("X2 the fetched index is cached", state.written == OK.body)
-  check("X3 the request is given a bounded timeout",
-    type(state.last_timeout) == "number" and state.last_timeout <= 10)
-
-  deps, state = harness({cached = {body = "<html>cached</html>", at = 1000}, start = 1100})
-  body, from = of.fetch_index(deps)
-  check("X4 a fresh cache is served without touching the network",
-    body == "<html>cached</html>" and from == "cache" and state.gets == 0)
-
-  deps, state = harness({cached = {body = "<html>old</html>", at = 0}, start = 5000, reply = OK})
-  body, from = of.fetch_index(deps)
-  check("X5 an expired cache refetches", body == OK.body and state.gets == 1)
-
-  -- Every attempt fails and each burns 6s: the budget must stop the retries.
-  deps, state = harness({reply = nil, cost = 6, budget = 12})
-  body, from = of.fetch_index(deps)
-  check("X6 a dead mirror gives up", body == nil)
-  check("X7 retries stop at the time budget", state.gets <= 2)
-
-  -- A stale copy beats hanging the menu on an unreachable mirror.
-  deps, state = harness({cached = {body = "<html>stale</html>", at = 0}, start = 9999,
-                         reply = nil, cost = 6})
-  body, from = of.fetch_index(deps)
-  check("X8 an unreachable mirror falls back to the stale copy",
-    body == "<html>stale</html>" and from == "stale")
-
-  -- A transient first failure still succeeds on the second attempt.
-  deps, state = harness({replies = {nil, OK}, cost = 1})
-  body, from = of.fetch_index(deps)
-  check("X9 a transient failure is retried", body == OK.body and state.gets == 2)
-
-  -- A non-200 is not cached as if it were the index.
-  deps, state = harness({reply = {status = 503, body = "nope"}, cost = 1})
-  body = of.fetch_index(deps)
-  check("X10 a non-200 reply is not accepted", body == nil and state.written == nil)
+  local gets = 0
+  local deps = {
+    now = function() return 1000 end,
+    get = function()
+      gets = gets + 1
+      return { status = 200, body = "<html>should-not-be-called</html>" }
+    end,
+    read = function() return { body = "<html>cached</html>", at = 1000 } end,
+    write = function() return true end,
+  }
+  local body, reason = of.fetch_index(deps)
+  check("X1 retired mirror fails fast with nil", body == nil and reason == "retired")
+  check("X2 retired mirror never touches the network", gets == 0)
+  check("X3 retired flag and nil INDEX_URL are exposed",
+    of.RETIRED == true and of.INDEX_URL == nil and of.INDEX_BUDGET == 0)
 end
 
 if fails == 0 then io.write("\nALL TESTS OK\n") else io.write("\n" .. fails .. " FAILED\n"); os.exit(1) end

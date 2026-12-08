@@ -91,20 +91,9 @@ function LocaleManager:refresh()
             if filename:match("%.json$") then
                 local locale_code = filename:sub(1, -6)
                 local l_meta, l_strings = _read_locale_file(locale_code)
-                
-                if locale_code ~= DEFAULT_LOCALE then
-                    local updated = false
-                    for key, _ in pairs(self._english_strings) do
-                        if not l_strings[key] then
-                            l_strings[key] = PLACEHOLDER_VALUE
-                            updated = true
-                        end
-                    end
-                    if updated then
-                        _write_locale_file(locale_code, l_meta, l_strings)
-                    end
-                end
 
+                -- Merge missing keys from en.json in memory only; never rewrite
+                -- locale JSON files on disk during startup/refresh.
                 local merged_strings = {}
                 for key, english_value in pairs(self._english_strings) do
                     local candidate = l_strings[key]

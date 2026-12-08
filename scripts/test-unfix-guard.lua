@@ -119,4 +119,27 @@ check("a failed restore fails Unfix", type(result) == "table" and result.success
 check("a failed restore preserves saved application state", state_cleared == false)
 check("a failed restore performs no guessed legacy deletion", #removals == 0)
 
+-- Lumen alphabetical RPC positional arg order:
+--   { appid, contentScriptQuery, installPath } -> (appid, "", installPath)
+--   { appid, contentScriptQuery, fixDate, installPath } -> (appid, "", fixDate, installPath)
+restore_succeeds = true
+removals = {}
+state_cleared = false
+restore_calls = 0
+result = UnFixGame(238320, "", "/home/u/.config/autostart")
+check("Lumen 3-arg alphabetical UnFixGame refuses mismatched installPath",
+  type(result) == "table" and result.success == false and restore_calls == 0)
+
+result = UnFixGame(238320, "", "2026-01-01", "/home/u/.config/autostart")
+check("Lumen 4-arg alphabetical UnFixGame refuses mismatched installPath",
+  type(result) == "table" and result.success == false and restore_calls == 0)
+
+result = UnFixGame(238320, "", "/steam/steamapps/common/Outlast")
+check("Lumen 3-arg alphabetical UnFixGame accepts valid installPath",
+  type(result) == "table" and result.success == true and restore_calls == 1)
+
+result = UnFixGame(238320, "", "2026-01-01", "/steam/steamapps/common/Outlast")
+check("Lumen 4-arg alphabetical UnFixGame accepts valid installPath",
+  type(result) == "table" and result.success == true and restore_calls == 2)
+
 if failures > 0 then os.exit(1) end
