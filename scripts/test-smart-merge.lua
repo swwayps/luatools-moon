@@ -246,6 +246,84 @@ check("preview surfaces virtual DLC without a content key", preview_rows[1201]
 check("preview reports the source that provided a ManifestID", preview_rows[11]
   and preview_rows[11].manifest_source == "Ryuu")
 
+-- hasdepotsindlc detection and dlcmetadata_<appid>.yaml parsing
+local has_dlc_depots_vdf = '"appinfo" { "depots" { "hasdepotsindlc" "1"'
+  .. ' "11" { "config" { "oslist" "windows" } "manifests" { "public" { "gid" "9001" } } } } }'
+check("appinfo_has_depots_in_dlc detects hasdepotsindlc=1",
+  merge.appinfo_has_depots_in_dlc(has_dlc_depots_vdf) == true)
+check("appinfo_has_depots_in_dlc is false when absent",
+  merge.appinfo_has_depots_in_dlc(appinfo) == false)
+check("appinfo_has_depots_in_dlc is false when 0",
+  merge.appinfo_has_depots_in_dlc('"appinfo" { "depots" { "hasdepotsindlc" "0" } }') == false)
+
+local yaml_dlc_meta = [[
+schema: 1
+base_appid: 10
+apps:
+  - appid: 1200
+    depots:
+      "1205":
+        config:
+          oslist: windows
+        manifests:
+          public:
+            gid: "9005"
+      1206:
+        config:
+          oslist: macos
+        manifests:
+          public:
+            gid: 9006
+  - appid: 1201
+    depots:
+      1207: 9007
+]]
+local parsed_yaml_depots = merge.parse_dlcmetadata_depots(yaml_dlc_meta)
+check("parse_dlcmetadata_depots extracts nested YAML depot with gid and oslist",
+  parsed_yaml_depots[1205] and parsed_yaml_depots[1205].gid == "9005"
+    and parsed_yaml_depots[1205].kind == "dlc"
+    and parsed_yaml_depots[1205].relevant == true)
+check("parse_dlcmetadata_depots marks macOS-only YAML depot irrelevant",
+  parsed_yaml_depots[1206] and parsed_yaml_depots[1206].gid == "9006"
+    and parsed_yaml_depots[1206].relevant == false)
+check("parse_dlcmetadata_depots extracts direct depot: gid shorthand",
+  parsed_yaml_depots[1207] and parsed_yaml_depots[1207].gid == "9007")
+
+-- Real slsteam-moon schema: 1 wire_b64 base64-encoded VDF appinfo
+local function encode_b64(s)
+  local alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+  local out = {}
+  for i = 1, #s, 3 do
+    local a, b, c = s:byte(i, i + 2)
+    local n = (a or 0) * 65536 + (b or 0) * 256 + (c or 0)
+    out[#out + 1] = alpha:sub(math.floor(n / 262144) % 64 + 1, math.floor(n / 262144) % 64 + 1)
+    out[#out + 1] = alpha:sub(math.floor(n / 4096) % 64 + 1, math.floor(n / 4096) % 64 + 1)
+    out[#out + 1] = b and alpha:sub(math.floor(n / 64) % 64 + 1, math.floor(n / 64) % 64 + 1) or "="
+    out[#out + 1] = c and alpha:sub(n % 64 + 1, n % 64 + 1) or "="
+  end
+  return table.concat(out)
+end
+
+local dlc_vdf = '"appinfo" { "appid" "1200" "depots" { "1210" {'
+  .. ' "config" { "oslist" "linux" }'
+  .. ' "manifests" { "public" { "gid" "9010" } } } } }'
+local wire_yaml = "schema: 1\nbase_appid: 10\napps:\n  - appid: 1200\n    wire_b64: "
+  .. encode_b64(dlc_vdf) .. "\n"
+local parsed_wire_depots = merge.parse_dlcmetadata_depots(wire_yaml)
+check("parse_dlcmetadata_depots decodes wire_b64 VDF depots",
+  parsed_wire_depots[1210] and parsed_wire_depots[1210].gid == "9010"
+    and parsed_wire_depots[1210].kind == "dlc"
+    and parsed_wire_depots[1210].relevant == true)
+
+local list_only_yaml = "depots:\n  - 1220\n  - 1221\n"
+local parsed_list_depots = merge.parse_dlcmetadata_depots(list_only_yaml)
+check("parse_dlcmetadata_depots records gid-less sequence depot IDs",
+  parsed_list_depots[1220] and parsed_list_depots[1220].gid == nil
+    and parsed_list_depots[1221] and parsed_list_depots[1221].gid == nil)
+check("parse_dlcmetadata_depots handles nil/empty safely",
+  next(merge.parse_dlcmetadata_depots(nil)) == nil
+    and next(merge.parse_dlcmetadata_depots("")) == nil)
+
 if fails == 0 then
   print("\nALL TESTS OK")
 else

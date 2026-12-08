@@ -378,6 +378,72 @@ check(traditional_state == nil,
   "(F8) draft lifecycle does not recreate the traditional add state")
 if traditional_state then traditional_state:close() end
 
+-- ── secondary depot coverage (hasdepotsindlc + dlcmetadata_<appid>.yaml) ───
+local cache_dir = TMP .. "/home/.config/SLSsteam/cache"
+local pics_path = cache_dir .. "/picsbuffer_" .. APPID .. ".bin"
+local dlcmeta_path = cache_dir .. "/dlcmetadata_" .. APPID .. ".yaml"
+
+-- (G1) hasdepotsindlc=1 WITHOUT dlcmetadata_<appid>.yaml -> coverage.tsv is
+-- empty so smart_download.sh will not conclude coverage is complete early.
+do
+  local f = assert(io.open(pics_path, "w"))
+  f:write('"appinfo" { "depots" { "hasdepotsindlc" "1"'
+    .. ' "367521" { "config" { "oslist" "windows" }'
+    .. ' "manifests" { "public" { "gid" "9001" } } } } }')
+  f:close()
+  os.remove(dlcmeta_path)
+  os.remove(SF)
+  downloads.start_add_via_luatools_smart(APPID)
+  local cov = io.open(coverage_path, "rb")
+  local cov_data = cov and cov:read("*a") or nil
+  if cov then cov:close() end
+  check(cov_data == "",
+    "(G1) hasdepotsindlc without cached dlcmetadata suppresses early coverage")
+end
+
+-- (G2) hasdepotsindlc=1 WITH dlcmetadata_<appid>.yaml containing secondary
+-- depots with GIDs -> coverage.tsv includes both base and secondary depots.
+do
+  local f = assert(io.open(dlcmeta_path, "w"))
+  f:write([[
+schema: 1
+base_appid: 367520
+apps:
+  - appid: 4093670
+    depots:
+      367530:
+        config:
+          oslist: windows
+        manifests:
+          public:
+            gid: "9030"
+]])
+  f:close()
+  os.remove(SF)
+  downloads.start_add_via_luatools_smart(APPID)
+  local cov = io.open(coverage_path, "rb")
+  local cov_data = cov and cov:read("*a") or ""
+  if cov then cov:close() end
+  check(cov_data:find("367521\t9001\tbase\t1", 1, true) ~= nil
+    and cov_data:find("367530\t9030\tdlc\t1", 1, true) ~= nil,
+    "(G2) hasdepotsindlc with cached dlcmetadata includes secondary depots in coverage.tsv")
+end
+
+-- (G3) dlcmetadata_<appid>.yaml lists a secondary depot ID without a GID ->
+-- coverage.tsv is left empty so unknown secondary manifests aren't skipped.
+do
+  local f = assert(io.open(dlcmeta_path, "w"))
+  f:write("depots:\n  - 367531\n")
+  f:close()
+  os.remove(SF)
+  downloads.start_add_via_luatools_smart(APPID)
+  local cov = io.open(coverage_path, "rb")
+  local cov_data = cov and cov:read("*a") or nil
+  if cov then cov:close() end
+  check(cov_data == "",
+    "(G3) dlcmetadata depot without GID suppresses premature early coverage")
+end
+
 os.execute("rm -rf " .. TMP)
 print((fails == 0) and "\nALL DEDUP + LATCH CHECKS PASSED" or ("\n" .. fails .. " CHECK(S) FAILED"))
 os.exit(fails == 0 and 0 or 1)

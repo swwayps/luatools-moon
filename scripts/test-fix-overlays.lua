@@ -522,6 +522,31 @@ do
         fo.overrides_for_install_dir(ffs, "/g", reader) == nil)
 end
 
+-- M5: Standard Windows system proxy DLLs (including msimg32, bcrypt, dwmapi,
+-- dbghelp, version, winmm, winhttp, uxtheme, dwrite, hid, psapi, secur32,
+-- wtsapi32, dxva2, userenv, shlwapi) all emit name=n,b while private DLLs are
+-- omitted.
+do
+  local sys_dlls = {
+    "msimg32.dll", "bcrypt.dll", "dwmapi.dll", "dbghelp.dll",
+    "version.dll", "winmm.dll", "winhttp.dll", "uxtheme.dll",
+    "dwrite.dll", "hid.dll", "psapi.dll", "secur32.dll",
+    "wtsapi32.dll", "dxva2.dll", "userenv.dll", "shlwapi.dll",
+    "OnlineFix64.dll", "custom_overlay.dll",
+  }
+  local s = fo.build_overrides(sys_dlls)
+  check("M5 non-nil for system proxy set", s ~= nil)
+  for _, name in ipairs({
+    "msimg32", "bcrypt", "dwmapi", "dbghelp", "version", "winmm", "winhttp",
+    "uxtheme", "dwrite", "hid", "psapi", "secur32", "wtsapi32", "dxva2",
+    "userenv", "shlwapi",
+  }) do
+    check("M5 covers " .. name .. "=n,b", s and s:find(name .. "=n,b", 1, true) ~= nil)
+  end
+  check("M5 omits private OnlineFix64", s and s:find("OnlineFix64", 1, true) == nil)
+  check("M5 omits private custom_overlay", s and s:find("custom_overlay", 1, true) == nil)
+end
+
 if fails == 0 then
   io.write("\nALL TESTS OK\n")
 else

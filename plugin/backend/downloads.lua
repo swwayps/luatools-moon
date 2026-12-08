@@ -564,11 +564,39 @@ end
 
 local function _write_coverage(appid, coverage_file)
     local home = m_utils.getenv("HOME") or os.getenv("HOME") or ""
-    local appinfo_path = fs.join(home, ".config", "SLSsteam", "cache",
-        "picsbuffer_" .. tostring(appid) .. ".bin")
+    local cache_dir = fs.join(home, ".config", "SLSsteam", "cache")
+    local appinfo_path = fs.join(cache_dir, "picsbuffer_" .. tostring(appid) .. ".bin")
+    local dlcmeta_path = fs.join(cache_dir, "dlcmetadata_" .. tostring(appid) .. ".yaml")
     local depot_info = {}
+    local has_depots_in_dlc = false
     if fs.exists(appinfo_path) then
-        depot_info = smart_merge.parse_appinfo_depots(m_utils.read_file(appinfo_path) or "")
+        local appinfo_text = m_utils.read_file(appinfo_path) or ""
+        depot_info = smart_merge.parse_appinfo_depots(appinfo_text)
+        if type(smart_merge.appinfo_has_depots_in_dlc) == "function" then
+            has_depots_in_dlc = smart_merge.appinfo_has_depots_in_dlc(appinfo_text)
+        end
+    end
+    local secondary_with_gid, secondary_missing_gid = 0, false
+    if fs.exists(dlcmeta_path) and type(smart_merge.parse_dlcmetadata_depots) == "function" then
+        local dlc_depots = smart_merge.parse_dlcmetadata_depots(
+            m_utils.read_file(dlcmeta_path) or "")
+        for depot, info in pairs(dlc_depots) do
+            if info.gid then
+                secondary_with_gid = secondary_with_gid + 1
+                if not depot_info[depot] or not depot_info[depot].gid then
+                    depot_info[depot] = info
+                end
+            elseif not depot_info[depot] or not depot_info[depot].gid then
+                secondary_missing_gid = true
+            end
+        end
+    end
+    -- When base appinfo declares hasdepotsindlc and secondary DLC depots are not
+    -- cached yet (or lack manifest GIDs), leave coverage.tsv empty so
+    -- smart_download.sh does not close early on base-only coverage before slower
+    -- sources finish.
+    if (has_depots_in_dlc and secondary_with_gid == 0) or secondary_missing_gid then
+        return m_utils.write_file(coverage_file, "") ~= false
     end
     local coverage_lines, depots = {}, {}
     for depot, info in pairs(depot_info) do

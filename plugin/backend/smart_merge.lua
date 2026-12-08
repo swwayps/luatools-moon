@@ -278,6 +278,209 @@ function smart_merge.parse_appinfo_dlc_appids(text)
     return result
 end
 
+local function is_truthy_vdf_flag(value)
+    local text = tostring(value or ""):lower():match("^%s*(.-)%s*$")
+    return text == "1" or text == "true" or text == "yes"
+end
+
+function smart_merge.appinfo_has_depots_in_dlc(text)
+    local body = parse_appinfo_body(text)
+    if type(body) ~= "table" then return false end
+    for _, section in ipairs({ body.depots, body.extended }) do
+        if type(section) == "table" then
+            for key, value in pairs(section) do
+                if tostring(key):lower() == "hasdepotsindlc" and is_truthy_vdf_flag(value) then
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
+local MAX_DLCMETADATA_BYTES = 8 * 1024 * 1024
+local MAX_DLCMETADATA_LINES = 200000
+local MAX_DLCMETADATA_DEPOTS = 4096
+local MAX_WIRE_DECODED_BYTES = 2 * 1024 * 1024
+
+local B64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+local B64_LOOKUP = {}
+for i = 1, #B64_ALPHABET do
+    B64_LOOKUP[B64_ALPHABET:byte(i)] = i - 1
+end
+
+local function decode_base64(input, max_output)
+    if type(input) ~= "string" or input == "" then return nil end
+    local out, out_len = {}, 0
+    local acc, bits = 0, 0
+    for i = 1, #input do
+        local b = input:byte(i)
+        if b == 61 then break end
+        local val = B64_LOOKUP[b]
+        if val then
+            acc = acc * 64 + val
+            bits = bits + 6
+            if bits >= 8 then
+                bits = bits - 8
+                local shift = 2 ^ bits
+                local byte_val = math.floor(acc / shift) % 256
+                acc = acc % shift
+                out_len = out_len + 1
+                if max_output and out_len > max_output then return nil end
+                out[out_len] = string.char(byte_val)
+            end
+        end
+    end
+    return table.concat(out)
+end
+
+local function unquote_yaml_scalar(raw)
+    local s = tostring(raw or ""):match("^%s*(.-)%s*$")
+    if s == "" then return "" end
+    local first = s:sub(1, 1)
+    if first == '"' or first == "'" then
+        local close = s:find(first, 2, true)
+        if close then return s:sub(2, close - 1) end
+    end
+    s = s:gsub("%s+#.*$", ""):match("^%s*(.-)%s*$")
+    return s
+end
+
+-- Parse numeric secondary depot entries from slsteam-moon's cached
+-- dlcmetadata_<appid>.yaml (supports both base64-encoded VDF wire_b64 entries
+-- and plain YAML depots: sections). Pure and bounded.
+function smart_merge.parse_dlcmetadata_depots(text)
+    if type(text) ~= "string" or text == "" or #text > MAX_DLCMETADATA_BYTES then
+        return {}
+    end
+    local result, count = {}, 0
+    local function record(id, gid, oslist, dlcappid)
+        id = positive_integer(id)
+        if not id then return end
+        local existing = result[id]
+        if not existing then
+            if count >= MAX_DLCMETADATA_DEPOTS then return end
+            count = count + 1
+            local norm_os = tostring(oslist or "")
+            result[id] = {
+                id = id,
+                gid = gid,
+                dlcappid = dlcappid,
+                kind = "dlc",
+                oslist = norm_os,
+                relevant = depot_is_relevant(norm_os),
+            }
+            return
+        end
+        if gid and not existing.gid then existing.gid = gid end
+        if dlcappid and not existing.dlcappid then existing.dlcappid = dlcappid end
+        if oslist and oslist ~= "" and existing.oslist == "" then
+            existing.oslist = oslist
+            existing.relevant = depot_is_relevant(oslist)
+        end
+    end
+
+    local in_depots, depots_indent = false, 0
+    local current_depot, current_depot_indent = nil, 0
+    local line_no = 0
+
+    for raw_line in (text .. "\n"):gmatch("([^\n]*)\n") do
+        line_no = line_no + 1
+        if line_no > MAX_DLCMETADATA_LINES or count >= MAX_DLCMETADATA_DEPOTS then break end
+        local line = raw_line:gsub("\r$", "")
+        local trimmed = line:match("^%s*(.-)%s*$")
+        if trimmed ~= "" and trimmed:sub(1, 1) ~= "#" then
+            local spaces = line:match("^(%s*)") or ""
+            local indent = #spaces
+            local is_seq = trimmed:sub(1, 2) == "- " or trimmed == "-"
+
+            -- Support slsteam-moon schema 1 wire_b64 embedded VDF records.
+            local wire_raw = trimmed:match("^%-?%s*[\"']?[Ww][Ii][Rr][Ee]_[Bb]64[\"']?%s*:%s*(.+)$")
+            if wire_raw then
+                local b64 = unquote_yaml_scalar(wire_raw)
+                local decoded = decode_base64(b64, MAX_WIRE_DECODED_BYTES)
+                if decoded and decoded ~= "" then
+                    for depot_id, info in pairs(smart_merge.parse_appinfo_depots(decoded)) do
+                        record(depot_id, info.gid, info.oslist, info.dlcappid)
+                    end
+                end
+            end
+
+            if in_depots then
+                if indent < depots_indent or (indent == depots_indent and not is_seq) then
+                    in_depots = false
+                    current_depot = nil
+                end
+            end
+
+            if not in_depots then
+                local prefix, rest = line:match("^(%s*%-?%s*)[\"']?[Dd][Ee][Pp][Oo][Tt][Ss][\"']?%s*:%s*(.*)$")
+                if prefix then
+                    local flow = unquote_yaml_scalar(rest)
+                    if flow:sub(1, 1) == "[" then
+                        local inner = flow:match("^%[(.-)%]") or ""
+                        for token in inner:gmatch("%d+") do
+                            record(token, nil, "", nil)
+                        end
+                    elseif flow:sub(1, 1) == "{" then
+                        local inner = flow:match("^{(.-)}") or ""
+                        for pair in inner:gmatch("[^,]+") do
+                            local k, v = pair:match("^%s*[\"']?(%d+)[\"']?%s*:%s*(.-)%s*$")
+                            if k then
+                                record(k, normalize_decimal(unquote_yaml_scalar(v)), "", nil)
+                            end
+                        end
+                    else
+                        in_depots = true
+                        depots_indent = #prefix
+                        current_depot = nil
+                    end
+                end
+            else
+                if current_depot and indent <= current_depot_indent then
+                    current_depot = nil
+                end
+                if not current_depot then
+                    local seq_id = trimmed:match("^%-%s*[\"']?(%d+)[\"']?%s*$")
+                    if seq_id then
+                        record(seq_id, nil, "", nil)
+                    else
+                        local key_id, val_raw = trimmed:match("^[\"']?(%d+)[\"']?%s*:%s*(.*)$")
+                        if key_id then
+                            local id = positive_integer(key_id)
+                            if id then
+                                local gid = normalize_decimal(unquote_yaml_scalar(val_raw))
+                                record(id, gid, "", nil)
+                                current_depot = id
+                                current_depot_indent = indent
+                            end
+                        end
+                    end
+                else
+                    local gid_raw = trimmed:match("^[\"']?[Gg][Ii][Dd][\"']?%s*:%s*(.+)$")
+                    if gid_raw then
+                        local gid = normalize_decimal(unquote_yaml_scalar(gid_raw))
+                        if gid and result[current_depot] and not result[current_depot].gid then
+                            result[current_depot].gid = gid
+                        end
+                    else
+                        local os_raw = trimmed:match("^[\"']?[Oo][Ss][Ll][Ii][Ss][Tt][\"']?%s*:%s*(.+)$")
+                        if os_raw and result[current_depot] then
+                            local oslist = unquote_yaml_scalar(os_raw)
+                            if oslist ~= "" then
+                                result[current_depot].oslist = oslist
+                                result[current_depot].relevant = depot_is_relevant(oslist)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    return result
+end
+
 function smart_merge.parse_appinfo_gids(text)
     local result = {}
     for depot, info in pairs(smart_merge.parse_appinfo_depots(text)) do

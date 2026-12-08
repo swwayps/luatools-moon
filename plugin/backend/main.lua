@@ -1240,6 +1240,13 @@ function StartLuaToolsFix(appid, contentScriptQuery, fixId, gameName, installPat
     return json_ok(result)
 end
 
+local function clear_stale_fake_appid(appid)
+    local ok_sls, sls = pcall(require, "slsteam")
+    if ok_sls and sls and sls.unset_fake_appid then
+        pcall(sls.unset_fake_appid, appid)
+    end
+end
+
 function CompleteLuaToolsFixApply(appid, contentScriptQuery, fixId)
     if type(appid) == "table" then fixId = appid.fixId; appid = appid.appid end
     appid = lua_tools_domain.positive_appid(appid)
@@ -1249,6 +1256,7 @@ function CompleteLuaToolsFixApply(appid, contentScriptQuery, fixId)
         return json_ok({ success = false, errorCode = "not_ready",
             error = "The selected fix has not finished applying." })
     end
+    clear_stale_fake_appid(appid)
     return json_ok({ success = true, appliedFix = lua_tools_fix_state.get_applied(appid) })
 end
 
@@ -1293,6 +1301,7 @@ function GetApplyFixStatus(appid)
                 res.state.fixId = pending.fixId
                 res.state.category = pending.category
             end
+            clear_stale_fake_appid(appid)
         elseif res.state.status == "failed" or res.state.status == "cancelled" then
             pcall(lua_tools_fix_state.abort, appid)
         end
@@ -1393,10 +1402,7 @@ function UnFixGame(appid, arg2, arg3, arg4)
             return { success = false, errorCode = "restore_failed",
                 error = restore_error or "Could not restore the original game files." }
         end
-        local ok_sls, sls = pcall(require, "slsteam")
-        if ok_sls and sls and sls.unset_fake_appid then
-            pcall(sls.unset_fake_appid, appid)
-        end
+        clear_stale_fake_appid(appid)
         -- Defensive: remove orphan Unsteam files from an older file-based apply.
         for _, name in ipairs({ "unsteam.dll", "unsteam.ini", "winmm.dll" }) do
             pcall(fs.remove, fs.join(derived_path, name))
