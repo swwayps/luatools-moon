@@ -3,7 +3,7 @@
   "name": "luatools",
   "common_name": "LuaTools",
   "description": "LuaTools Steam Plugin!",
-  "version": "3.0",
+  "version": "3.2",
   "backendType": "lua",
   "include": [
     "public"
