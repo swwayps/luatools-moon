@@ -8977,7 +8977,7 @@
     }
 
     // Store Header Button Logic (always visible)
-    const headerContainer = document.querySelector('div[role="navigation"][aria-label]');
+    const headerContainer = document.querySelector('div[role="navigation"][aria-label]:has(form[role="search"])');
     if (
       headerContainer &&
       !document.querySelector(".luatools-header-button")
