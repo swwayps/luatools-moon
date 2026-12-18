@@ -18,7 +18,7 @@ Set up slsteam-moon, Lumen, and the LuaTools plugin automatically with a single 
 curl -fsSL https://raw.githubusercontent.com/swwayps/luatools-moon/main/install.sh | bash
 ```
 
-> **Requirements:** Linux x86_64 and **native Steam** installed from your package manager (open Steam at least once before installing). Flatpak and Snap Steam are not supported.
+> **Requirements:** Linux x86_64 and **native Steam** installed from your package manager. Flatpak and Snap Steam are not supported.
 
 ## Uninstall
 
@@ -38,7 +38,7 @@ Reference material:
 
 - [StarWarsK & geovanygrdt](https://github.com/Star123451/LuaToolsLinux) — prior Linux port.
 - [Millennium](https://github.com/SteamClientHomebrew/Millennium) — Steam client theming and plugin format reference.
-- [CloudRedirect](https://github.com/Selectively11/CloudRedirect) by Selectively11 — optional cloud save redirection.
+- [CloudRedirect](https://github.com/crghofficial/cloudredirect) by Selectively11 — optional cloud save redirection.
 
 ## Support
 
