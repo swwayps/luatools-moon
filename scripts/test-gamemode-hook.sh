@@ -163,6 +163,25 @@ check "hook: wrapped CLIENTCMD -> only the steam token is swapped" $?
 )
 check "hook: absolute /usr/bin/steam is swapped" $?
 
+# Distro-prefixed launchers (bazzite-steam, steam-jupiter) are swapped too.
+(
+	HOME="$TESTHOME"
+	CLIENTCMD="/usr/bin/bazzite-steam -gamepadui -steamos3"
+	# shellcheck disable=SC1090
+	. "$HOOK"
+	[ "$STEAMCMD" = "$WRAP -gamepadui -steamos3" ]
+)
+check "hook: bazzite-steam token is swapped" $?
+
+(
+	HOME="$TESTHOME"
+	CLIENTCMD="steam-jupiter -gamepadui"
+	# shellcheck disable=SC1090
+	. "$HOOK"
+	[ "$STEAMCMD" = "$WRAP -gamepadui" ]
+)
+check "hook: steam-jupiter token is swapped" $?
+
 # Idempotent: re-sourcing over an already-rewritten STEAMCMD is a no-op.
 (
 	HOME="$TESTHOME"

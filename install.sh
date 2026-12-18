@@ -2347,9 +2347,13 @@ if [ -x "\$_lt_wrapper" ]; then
 	_lt_hit=0
 	set -f   # the word split below must not glob
 	for _lt_tok in \${STEAMCMD:-\${CLIENTCMD:-}}; do
-		if [ "\$_lt_hit" = 0 ] && [ "\${_lt_tok##*/}" = steam ]; then
-			_lt_tok="\$_lt_wrapper"
-			_lt_hit=1
+		if [ "\$_lt_hit" = 0 ]; then
+			case "\${_lt_tok##*/}" in
+				steam|bazzite-steam|steam-jupiter)
+					_lt_tok="\$_lt_wrapper"
+					_lt_hit=1
+					;;
+			esac
 		fi
 		_lt_cmd="\${_lt_cmd:+\$_lt_cmd }\$_lt_tok"
 	done
@@ -2411,14 +2415,16 @@ install_gamemode_hook() {
 	fi
 
 	# Two launch mechanisms:
-	#   - ChimeraOS/Bazzite: gamescope-session(-plus)/sessions.d/steam override.
 	#   - SteamOS: steam-launcher.service (systemd user) -> `exec steam` via PATH.
-	# Prefer the sessions.d layout when present; else use the SteamOS drop-in.
-	local base; base="$(gamescope_session_base)"
-	if [ -z "$base" ] && has_steamos_gamescope; then
+	#   - ChimeraOS/Bazzite: gamescope-session(-plus)/sessions.d/steam override.
+	# Check SteamOS steam-launcher.service first (matching restart_steam.sh): if
+	# an image ships both steam-launcher.service and a gamescope-session*/sessions.d
+	# directory, steam-launcher.service is the active launcher and ignores sessions.d.
+	if has_steamos_gamescope; then
 		install_steamos_gamemode_dropin
 		return 0
 	fi
+	local base; base="$(gamescope_session_base)"
 	# has_gamescope_session may have matched via the on-PATH binary only;
 	# fall back to the canonical current name for the config dir.
 	[ -n "$base" ] || base="gamescope-session-plus"

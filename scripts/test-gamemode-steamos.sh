@@ -90,5 +90,22 @@ grep -qF '/usr/lib/steamos/steam-launcher' "$DROPIN"; check "dropin: re-execs th
 # \$HOME or an install-time-expanded absolute path.
 grep -qF '%h/.local/share/SLSsteam/path' "$DROPIN"; check "dropin: uses %h home specifier" $?
 
+# --- precedence: SteamOS steam-launcher.service beats sessions.d -------------
+# When an image carries BOTH steam-launcher.service and gamescope-session*/sessions.d,
+# install_gamemode_hook must install the SteamOS drop-in rather than sessions.d.
+(
+	export XDG_CONFIG_HOME="$TESTDIR/prec-cfg"
+	export STEAMOS_SESSION_UNIT_DIRS="$TESTDIR/prec-units"
+	export GAMESCOPE_SHARE_DIRS="$TESTDIR/prec-share"
+	export PREASK_GAMEMODE="y"
+	mkdir -p "$STEAMOS_SESSION_UNIT_DIRS" "$GAMESCOPE_SHARE_DIRS/gamescope-session-plus/sessions.d"
+	: > "$STEAMOS_SESSION_UNIT_DIRS/steam-launcher.service"
+	: > "$GAMESCOPE_SHARE_DIRS/gamescope-session-plus/sessions.d/steam"
+	install_gamemode_hook >/dev/null 2>&1
+	[ -f "$XDG_CONFIG_HOME/systemd/user/steam-launcher.service.d/slsteammoon.conf" ] \
+		&& [ ! -f "$XDG_CONFIG_HOME/gamescope-session-plus/sessions.d/steam" ]
+)
+check "precedence: steam-launcher.service wins over coexisting sessions.d" $?
+
 if [ "$failures" -eq 0 ]; then echo; echo "ALL PASS"; exit 0; fi
 echo; echo "$failures CHECK(S) FAILED"; exit 1
