@@ -235,12 +235,24 @@ function auto_update.restart_steam()
             return true
         end
     else
-        -- slsteammoon: relaunch via restart_steam.sh, which kills Steam
-        -- cleanly, waits, then starts the slsteam-moon wrapper so
-        -- SLSsteam injection + provisioning happen on the next launch.
-        local sh = fs.join(paths.get_plugin_dir(), "backend", "scripts", "restart_steam.sh")
-        m_utils.exec('chmod +x "' .. sh .. '" 2>/dev/null')
-        m_utils.exec('nohup bash "' .. sh .. '" > /dev/null 2>&1 &')
+        -- Single source of truth: delegate to Lumen's native steamrestart module.
+        local ok_mod, sr = pcall(require, "steamrestart")
+        if ok_mod and type(sr) == "table" and type(sr.restart) == "function" then
+            local ok = sr.restart()
+            return ok == true
+        end
+        local lua_dir = m_utils.getenv("LUMEN_LUA_DIR")
+        if not lua_dir or lua_dir == "" then
+            local home = m_utils.getenv("HOME") or ""
+            lua_dir = home .. "/.local/share/Lumen/lua"
+        end
+        local sh = lua_dir .. "/restart_steam.sh"
+        if not fs.exists(sh) then return false end
+        m_utils.exec(
+            'if [ -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/bus" ] && command -v systemd-run >/dev/null 2>&1'
+            .. ' && systemd-run --user --collect --quiet -- bash "' .. sh .. '" </dev/null >/dev/null 2>&1;'
+            .. ' then :; else nohup bash "' .. sh .. '" </dev/null >/dev/null 2>&1 & fi'
+        )
         return true
     end
     return false
