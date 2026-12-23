@@ -123,7 +123,7 @@ check_not_root() {
 # is guarded on the file existing first, so it degrades to a no-op on NixOS
 # the same way it already does on any distro where that path was never
 # populated. And Lumen removal is a plain `rm -rf ~/.local/share/Lumen`, so
-# it takes install.sh's steam-run-wrapped lumen + lumen.bin split with it
+# it takes install.sh's NixOS-wrapped lumen + lumen.bin split with it
 # regardless of how it got installed.
 OS_RELEASE_FILE="${OS_RELEASE_FILE:-/etc/os-release}"
 is_immutable_distro() {

@@ -1002,8 +1002,6 @@ pkg_for() {
 			if [ "$family" = "gentoo" ]; then echo "app-arch/tar"; else echo "tar"; fi ;;
 		unzip)
 			if [ "$family" = "gentoo" ]; then echo "app-arch/unzip"; else echo "unzip"; fi ;;
-		steam-run)
-			echo "steam-run" ;;
 		notify-send)
 			# slsteam-moon shells out to notify-send for in-Steam status
 			# popups (download progress, errors). Missing on minimal
@@ -1081,9 +1079,9 @@ detect_missing_tools() {
 	distro_id="$(get_distro_id)"
 
 	local required_tools=(jq curl tar unzip notify-send)
-	# Lumen's prebuilt ELF runs through steam-run on NixOS, so it is a hard
-	# prerequisite there and must be detected with the rest.
-	[ "$distro_id" = "nixos" ] && required_tools+=(steam-run)
+	# On NixOS, Lumen runs directly in the host user namespace through NixOS's
+	# own glibc dynamic loader (not steam-run/bwrap, whose sibling user
+	# namespace blocks /proc/<steamwebhelper>/fd reads in peerauth).
 	log_info "$(L "Checking required tools (${required_tools[*]})" \
 	             "Verificando ferramentas necessárias (${required_tools[*]})")"
 
@@ -2072,6 +2070,61 @@ install_slsteam_moon() {
 	seed_slsteam_config "$extract_root/res/config.yaml"
 }
 
+# On NixOS there is no FHS /lib64/ld-linux-x86-64.so.2, so the prebuilt Lumen
+# binary cannot be exec'd directly without nix-ld. Running it through steam-run
+# (bwrap) puts Lumen in a sibling user namespace from Steam, causing EACCES on
+# /proc/<steamwebhelper>/fd and making peerauth refuse the CEF port.
+#
+# Instead, move the ELF to lumen.bin and install a tiny host-namespace shim
+# that resolves NixOS's live glibc dynamic loader at runtime (so it survives
+# nixos-rebuild + garbage collection and works with or without nix-ld or
+# steam-run). Because Lumen only links libc.so.6 and libm.so.6, glibc's own lib
+# directory is all it needs, and --argv0 preserves the shim path for re-exec.
+write_nixos_lumen_shim() {
+	local dest="$1"
+	mv -f "$dest/lumen" "$dest/lumen.bin"
+	cat > "$dest/lumen" <<'EOF'
+#!/bin/sh
+# Host-namespace glibc loader shim for Lumen on NixOS (avoids bwrap/steam-run
+# sibling user-namespace isolation that breaks /proc/<pid>/fd peerauth).
+PATH="${PATH:-}${PATH:+:}/run/current-system/sw/bin"
+set -eu
+dir="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+self="$dir/$(basename -- "$0")"
+bin="$dir/lumen.bin"
+
+find_ldso() {
+	for cand in \
+		/run/current-system/sw/bin/sh \
+		/run/current-system/sw/bin/bash \
+		/bin/sh \
+		"$(command -v sh 2>/dev/null || true)" \
+		"$(command -v env 2>/dev/null || true)"; do
+		[ -n "$cand" ] && [ -r "$cand" ] || continue
+		real="$(readlink -f -- "$cand" 2>/dev/null || printf '%s' "$cand")"
+		[ -f "$real" ] && [ -r "$real" ] || continue
+		ldso="$(LC_ALL=C grep -aom1 -E '/nix/store/[^[:cntrl:][:space:]/]+/lib/ld-linux-x86-64\.so\.2' "$real" 2>/dev/null || true)"
+		if [ -n "$ldso" ] && [ -x "$ldso" ] && [ -f "${ldso%/*}/libc.so.6" ]; then
+			printf '%s\n' "$ldso"
+			return 0
+		fi
+	done
+	return 1
+}
+
+ldso="$(find_ldso || true)"
+if [ -n "$ldso" ]; then
+	exec "$ldso" --argv0 "$self" --library-path "${ldso%/*}" "$bin" "$@"
+fi
+if [ -x /lib64/ld-linux-x86-64.so.2 ]; then
+	exec "$bin" "$@"
+fi
+printf '[lumen] error: could not locate NixOS glibc dynamic loader (ld-linux-x86-64.so.2)\n' >&2
+exit 127
+EOF
+	chmod +x "$dest/lumen"
+}
+
 # ============================================================================
 # Step: Lumen (millennium-less LuaTools bridge)
 # ============================================================================
@@ -2107,23 +2160,14 @@ install_lumen() {
 		         "O binário do Lumen não é um ELF válido")"
 	fi
 
-	# NixOS has no FHS /lib64/ld-linux..., /usr/lib etc., so this prebuilt ELF
-	# can't load its dynamic linker directly. Move it aside and drop a
-	# steam-run shim in its place: every caller (the slsteam-moon wrapper
-	# execs "$dest/lumen" by convention) keeps working unmodified, now inside
-	# an FHS sandbox. steam-run ships automatically with programs.steam.enable.
 	if [ "$(get_distro_id)" = "nixos" ]; then
-		command -v steam-run >/dev/null 2>&1 || fail "$(L \
-			"steam-run not found. It ships automatically with programs.steam.enable on NixOS — make sure Steam is enabled and re-run this installer." \
-			"steam-run não encontrado. Ele vem automaticamente com programs.steam.enable no NixOS — confira se a Steam está habilitada e rode o instalador de novo.")"
-		mv -f "$dest/lumen" "$dest/lumen.bin"
-		printf '%s\n' \
-			'#!/usr/bin/env bash' \
-			'exec steam-run "$(dirname "$0")/lumen.bin" "$@"' \
-			> "$dest/lumen"
-		chmod +x "$dest/lumen"
-		log_info "$(L "Wrapped Lumen with steam-run for NixOS" \
-		             "Lumen encapsulado com steam-run para o NixOS")"
+		write_nixos_lumen_shim "$dest"
+		if ! "$dest/lumen" --help >/dev/null 2>&1; then
+			fail "$(L "Could not run Lumen with NixOS's host glibc loader (ld-linux-x86-64.so.2)." \
+			          "Não foi possível executar o Lumen com o carregador glibc do host NixOS (ld-linux-x86-64.so.2).")"
+		fi
+		log_info "$(L "Configured Lumen with host NixOS glibc loader" \
+		             "Lumen configurado com o carregador glibc do host NixOS")"
 	fi
 
 	log_success "$(L "Lumen installed" "Lumen instalado")"

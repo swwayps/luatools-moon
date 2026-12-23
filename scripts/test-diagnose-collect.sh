@@ -50,6 +50,12 @@ printf 'PlayNotOwnedGames: 1\nFakeEmail: probe.user@example.com\n' \
 	> "$FAKE/.config/SLSsteam/config.yaml"
 printf '[lumen] connected 76561198448416042 from 203.0.113.99\n' \
 	> "$FAKE/.lumen.log"
+{
+	head -c 16384 /dev/zero | tr '\0' 'L'
+	printf '\n16:18:15 [lumen] refusing to attach on port 59597 for /home/diaguser\n'
+} > "$FAKE/.local/share/Lumen/lumen-stderr.log"
+printf '15:00:00 [lumen] previous rotation for /home/diaguser\n' \
+	> "$FAKE/.local/share/Lumen/lumen-stderr.log.1"
 printf '[2026-06-22 18:20:10] AppID 3525970 commit common/Horripilant\n' \
 	> "$FAKE/.local/share/Steam/logs/content_log.txt"
 printf '[CR] DoInit ok\n' > "$FAKE/.config/CloudRedirect/cr_debug.log"
@@ -198,6 +204,7 @@ check "policy exact launcher state is accepted" "$([ "$(SLSM_COVERAGE_POLICY= DI
 
 # ── build the bundle ────────────────────────────────────────────────────────
 DIAG_CEF_CAP=65536
+DIAG_LUMEN_STDERR_CAP=4096
 collect "$TAR" 0 2>/dev/null
 
 # valid gzip tar?
@@ -208,6 +215,8 @@ echo "$entries" | grep -q 'slsteam\.log$'             ; check "contains slsteam.
 echo "$entries" | grep -q 'slsteam\.log\.1$'          ; check "contains rotated slsteam.log.1" $?
 echo "$entries" | grep -q 'slsteam-config\.yaml'      ; check "contains slsteam config" $?
 echo "$entries" | grep -q 'lumen\.log'                ; check "contains lumen.log" $?
+echo "$entries" | grep -q 'lumen-stderr\.log$'        ; check "contains lumen-stderr.log" $?
+echo "$entries" | grep -q 'lumen-stderr\.log\.1$'     ; check "contains rotated lumen-stderr.log.1" $?
 echo "$entries" | grep -q 'steam-logs/content_log\.txt'; check "contains steam content_log" $?
 echo "$entries" | grep -q 'cloudredirect-cr_debug\.log'; check "contains cloudredirect log" $?
 echo "$entries" | grep -q 'steam-desktops\.txt'; check "contains steam-desktops.txt" $?
@@ -399,6 +408,14 @@ else check "desktops: separator path scrubbed" 1; fi
 # cef_log archived but tail-capped (< its original 2 MB; bounded by DIAG_CEF_CAP)
 cef_sz="$(wc -c < "$EXTRACT/steam-logs/cef_log.txt" 2>/dev/null || echo 999999999)"
 [ "$cef_sz" -le 70000 ]; check "cef_log tail-capped (got ${cef_sz}B)" $?
+
+# lumen-stderr.log is archived, tail-capped, scrubbed, and keeps injector diagnostics.
+lerr_sz="$(wc -c < "$EXTRACT/lumen-stderr.log" 2>/dev/null || echo 999999999)"
+[ "$lerr_sz" -le 4500 ]; check "lumen-stderr.log tail-capped (got ${lerr_sz}B)" $?
+grep -qF 'refusing to attach on port 59597 for /home/USER' "$EXTRACT/lumen-stderr.log" 2>/dev/null
+check "lumen-stderr.log scrubbed and keeps injector line" $?
+grep -qF 'previous rotation for /home/USER' "$EXTRACT/lumen-stderr.log.1" 2>/dev/null
+check "lumen-stderr.log.1 scrubbed and kept" $?
 
 echo ""
 if [ "$failures" -eq 0 ]; then echo "ALL PASS"; exit 0; fi

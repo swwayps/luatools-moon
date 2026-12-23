@@ -173,28 +173,27 @@ setup_path="$(
 [ "$setup_path" = "$NATIVEBIN:/usr/bin" ]; check "setup handoff: strips own wrapper and preserves remaining PATH order" $?
 rm -rf "$WRAPPERBIN" "$NATIVEBIN"
 
-# The single dependency pass is independently testable. On NixOS it includes
-# steam-run, treats notify-send as optional, and runs from main before
-# check_internet, Steam shutdown, or cleanup.
+# The single dependency pass is independently testable. On NixOS it does not
+# require steam-run (Lumen runs in the host user namespace via glibc's ld.so),
+# treats notify-send as optional, and runs from main before check_internet,
+# Steam shutdown, or cleanup.
 PREREQBIN="$TESTDIR/prereqbin"; mkdir -p "$PREREQBIN"
 for tool in jq tar unzip; do
 	printf '#!/bin/sh\nexit 0\n' > "$PREREQBIN/$tool"
 	chmod +x "$PREREQBIN/$tool"
 done
 if (DEPENDENCY_PATH="$PREREQBIN" check_dependencies >/dev/null 2>&1); then r=1; else r=0; fi
-check "nixos preflight: missing curl and steam-run fails closed" "$r"
-for tool in curl steam-run; do
-	printf '#!/bin/sh\nexit 0\n' > "$PREREQBIN/$tool"
-	chmod +x "$PREREQBIN/$tool"
-done
+check "nixos preflight: missing curl fails closed" "$r"
+printf '#!/bin/sh\nexit 0\n' > "$PREREQBIN/curl"
+chmod +x "$PREREQBIN/curl"
 DEPENDENCY_PATH="$PREREQBIN" check_dependencies >/dev/null 2>&1
-check "nixos preflight: complete toolset passes" $?
+check "nixos preflight: complete toolset passes without steam-run" $?
 
 # The preflight gate must stay side-effect free: a mutable distro missing tools
 # defers to install_dependencies instead of invoking sudo/the package manager.
 fixture 'ID=ubuntu
 ID_LIKE=debian'
-rm -f "$PREREQBIN/curl" "$PREREQBIN/steam-run"
+rm -f "$PREREQBIN/curl"
 SUDO_CALLS="$TESTDIR/sudo.calls"; : > "$SUDO_CALLS"
 printf '#!/bin/sh\nprintf called >> "$SUDO_CALLS"\nexit 1\n' > "$PREREQBIN/sudo"
 chmod +x "$PREREQBIN/sudo"
@@ -280,6 +279,26 @@ check "GitHub outage: connectivity success is reported" "$r"
 [ "$(pkg_for unzip fedora)" = "unzip" ]; check "pkg_for: unzip @ fedora -> unzip (unchanged)" $?
 [ "$(pkg_for notify-send opensuse)" = "libnotify-tools" ]; check "pkg_for: notify-send @ opensuse unchanged" $?
 [ "$(pkg_for notify-send debian)" = "libnotify-bin" ]; check "pkg_for: notify-send @ debian unchanged" $?
+
+# write_nixos_lumen_shim: moves lumen -> lumen.bin, emits a valid POSIX sh
+# host-namespace glibc loader shim (never steam-run/bwrap), and preserves args.
+SHIMDIR="$TESTDIR/lumen-shim"; mkdir -p "$SHIMDIR"
+cat > "$SHIMDIR/lumen" <<'EOF'
+#!/bin/sh
+printf 'ran:%s\n' "$*"
+EOF
+chmod +x "$SHIMDIR/lumen"
+write_nixos_lumen_shim "$SHIMDIR"
+[ -x "$SHIMDIR/lumen" ] && [ -x "$SHIMDIR/lumen.bin" ]; check "nixos lumen shim: splits lumen and lumen.bin" $?
+sh -n "$SHIMDIR/lumen"; check "nixos lumen shim: valid POSIX sh syntax" $?
+if grep -v '^[[:space:]]*#' "$SHIMDIR/lumen" | grep -qE 'steam-run|bwrap'; then r=1; else r=0; fi
+check "nixos lumen shim: never invokes steam-run or bwrap" "$r"
+grep -qF -- '--argv0 "$self" --library-path "${ldso%/*}"' "$SHIMDIR/lumen"
+check "nixos lumen shim: preserves argv0 and sets glibc library-path" $?
+if [ -x /lib64/ld-linux-x86-64.so.2 ]; then
+	shim_out="$("$SHIMDIR/lumen" --help 2>&1)"
+	[ "$shim_out" = "ran:--help" ]; check "nixos lumen shim: fallback execs lumen.bin with args" $?
+fi
 
 rm -rf "$TESTDIR"
 echo ""

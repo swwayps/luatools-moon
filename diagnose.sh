@@ -136,6 +136,9 @@ DIAG_MAX_BYTES="${DIAG_MAX_BYTES:-94371840}" # 90 MiB safety ceiling; catbox/ugu
 # The desktop-coverage guardian appends on every launch and every re-assert, so
 # its log grows without bound (~1 MB after a few weeks). Always tail-capped.
 DIAG_GUARDIAN_CAP="${DIAG_GUARDIAN_CAP:-262144}"
+# Lumen's injector stderr log (CEF port resolution, peerauth verdicts, attach
+# status) is appended across launches and rotated at 256 KiB. Always tail-capped.
+DIAG_LUMEN_STDERR_CAP="${DIAG_LUMEN_STDERR_CAP:-131072}"
 # How many abnormal-client-exit lines to distil out of the Steam console logs.
 DIAG_CRASH_LINES="${DIAG_CRASH_LINES:-60}"
 # Cap for the coredump-directory filename fallback (newest first).
@@ -710,6 +713,13 @@ collect() {
 	done
 	_stage_file "$stage" "slsteam-config.yaml" "$sls_cfg_dir/config.yaml"            "$cap"
 	_stage_file "$stage" "lumen.log"          "$HOME/.lumen.log"                     "$cap"
+	local lumen_stderr_cap="$DIAG_LUMEN_STDERR_CAP"
+	if [ "$cap" -gt 0 ] && [ "$cap" -lt "$lumen_stderr_cap" ]; then
+		lumen_stderr_cap="$cap"
+	fi
+	_stage_file "$stage" "lumen-stderr.log"   "$HOME/.local/share/Lumen/lumen-stderr.log"   "$lumen_stderr_cap"
+	[ -f "$HOME/.local/share/Lumen/lumen-stderr.log.1" ] && \
+		_stage_file "$stage" "lumen-stderr.log.1" "$HOME/.local/share/Lumen/lumen-stderr.log.1" "$lumen_stderr_cap"
 
 	# Steam .desktop launchers — every *steam*.desktop across the standard XDG
 	# app/autostart dirs (shows the LD_AUDIT wrapper Exec line, key for launch
