@@ -4308,6 +4308,19 @@
       gameName: gameName || "", contentScriptQuery: "",
     }).then(function (res) {
       const payload = typeof res === "string" ? JSON.parse(res) : res;
+      if (payload && payload.success && (payload.needsValidation || payload.deferred)) {
+        const msg = payload.autoApplyQueued
+          ? lt("Required build pinned. Verify game files in Steam to download the delta update; the fix will apply automatically once it finishes.")
+          : lt("Required build pinned. Verify game files in Steam to download the delta update.");
+        ShowLuaToolsAlert("LuaTools", msg);
+        setTimeout(function () {
+          try {
+            window.location.href = "steam://validate/" + appid;
+            backendLog("LuaTools: Running verify for pinned build appid " + appid);
+          } catch (_) {}
+        }, 600);
+        return;
+      }
       if (payload && payload.success) {
         showFixDownloadProgress(appid, fixType, fixId);
         return;
@@ -10010,7 +10023,10 @@
                   (source.name === "Luie" && !url)
                   ? Millennium.callServerMethod(
                     "luatools", "StartAddViaLuaToolsSource", {
-                      appid, sourceName: source.sourceName || source.name, contentScriptQuery: "",
+                      appid,
+                      sourceName: source.sourceName || source.name,
+                      provider: source.provider || "",
+                      contentScriptQuery: "",
                     })
                   : Millennium.callServerMethod(
                     "luatools", "StartAddViaLuaToolsFromUrl", {

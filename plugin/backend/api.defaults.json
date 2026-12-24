@@ -15,6 +15,14 @@
             "source_name": "Luie",
             "managed": true,
             "enabled": true
+        },
+        {
+            "builtin_id": "ryuu-manifests",
+            "name": "Ryuu",
+            "provider": "ryuu.lol",
+            "source_name": "Ryuu",
+            "managed": true,
+            "enabled": true
         }
     ]
 }

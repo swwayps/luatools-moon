@@ -17,6 +17,7 @@ local api_manifest     = require("api_manifest")
 local downloads        = require("downloads")
 local fixes            = require("fixes")
 local lua_tools_auth   = require("lua_tools_auth")
+local ryuu_auth        = require("ryuu_auth")
 local lua_tools_domain = require("lua_tools_domain")
 local lua_tools_fixes  = require("lua_tools_fixes")
 local lua_tools_fix_index = require("lua_tools_fix_index")
@@ -326,13 +327,14 @@ function StartAddViaLuaTools(appid)
     return json_ok(res)
 end
 
-function StartAddViaLuaToolsSource(appid, contentScriptQuery, sourceName)
+function StartAddViaLuaToolsSource(appid, contentScriptQuery, sourceName, provider)
     if type(appid) == "table" then
+        provider = appid.provider
         sourceName = appid.sourceName or appid.source
         appid = appid.appid
     end
     local ok, res = pcall(downloads.start_add_via_luatools_source,
-        tonumber(appid), tostring(sourceName or ""))
+        tonumber(appid), tostring(sourceName or ""), tostring(provider or ""))
     if not ok then return json_err(res) end
     return json_ok(res)
 end
@@ -979,8 +981,17 @@ function ApplyGameFix(appid, contentScriptQuery, downloadUrl, fixType, gameName,
     return json_ok(res)
 end
 
-function GetLuaToolsAuthStatus()
-    local ok, status = pcall(lua_tools_auth.status)
+function GetLuaToolsAuthStatus(refresh)
+    local do_refresh = false
+    if type(refresh) == "table" then
+        do_refresh = refresh.refresh == true
+    elseif refresh == true then
+        do_refresh = true
+    end
+    local ok, status = pcall(lua_tools_auth.status, {
+        include_quota = true,
+        refresh = do_refresh,
+    })
     if not ok then return json_err(status) end
     return json_ok(status)
 end
@@ -1021,6 +1032,40 @@ end
 
 function LogoutLuaTools()
     local ok, status = pcall(lua_tools_auth.clear)
+    if not ok then return json_err(status) end
+    return json_ok(status)
+end
+
+function GetRyuuAuthStatus(refresh)
+    local do_refresh = false
+    if type(refresh) == "table" then
+        do_refresh = refresh.refresh == true
+    elseif refresh == true then
+        do_refresh = true
+    end
+    local ok, status = pcall(ryuu_auth.status, { refresh = do_refresh })
+    if not ok then return json_err(status) end
+    return json_ok(status)
+end
+
+function LoginRyuuWithCode(code, contentScriptQuery)
+    if type(code) == "table" then code = code.code end
+    local ok, status = pcall(ryuu_auth.sign_in_with_code, tostring(code or ""))
+    if not ok then return json_err(status) end
+    return json_ok(status)
+end
+
+function AdoptRyuuSession(session, contentScriptQuery)
+    if type(session) == "table" then
+        session = session.session or session.cookie
+    end
+    local ok, status = pcall(ryuu_auth.adopt_session, tostring(session or ""))
+    if not ok then return json_err(status) end
+    return json_ok(status)
+end
+
+function LogoutRyuu()
+    local ok, status = pcall(ryuu_auth.clear)
     if not ok then return json_err(status) end
     return json_ok(status)
 end
@@ -1169,24 +1214,28 @@ function StartLuaToolsFix(appid, contentScriptQuery, fixId, gameName, installPat
             error = type(install) == "table" and install.error or "Game is not installed." })
     end
 
-    local fix_download, manifest_download
-    for _, slot in ipairs({ "fix", "manifest" }) do
-        if (slot == "fix" and selected.hasFix == true)
-            or (slot == "manifest" and selected.hasManifest == true) then
-            local ok_resolve, download, download_error = pcall(
-                lua_tools_fixes.resolve_download, selected.id, slot)
-            if not ok_resolve then return json_err(download) end
-            if not download then
-                return json_ok({ success = false,
-                    errorCode = type(download_error) == "table" and download_error.code or "download_unavailable",
-                    error = type(download_error) == "table" and download_error.message or "Download unavailable." })
-            end
-            if slot == "fix" then fix_download = download else manifest_download = download end
+    local function resolve_slot(slot)
+        local ok_resolve, download, download_error = pcall(
+            lua_tools_fixes.resolve_download, selected.id, slot)
+        if not ok_resolve then return nil, json_err(download) end
+        if not download then
+            return nil, json_ok({ success = false,
+                errorCode = type(download_error) == "table" and download_error.code or "download_unavailable",
+                error = type(download_error) == "table" and download_error.message or "Download unavailable." })
         end
+        return download
     end
 
+    -- Handle the fix's .lua manifest BEFORE resolving/extracting the fix archive.
+    -- When a fix pins a different game build than the one currently installed,
+    -- extracting first mixes binaries across builds and Steam's delta update
+    -- overwrites the patched files. Instead, publish the .lua + ManifestPins
+    -- atomically, queue automatic extraction in lua_tools_auto_fix, and ask the
+    -- frontend to trigger Steam validation for the delta update.
     local staged_manifest = ""
-    if manifest_download then
+    if selected.hasManifest == true then
+        local manifest_download, manifest_err = resolve_slot("manifest")
+        if not manifest_download then return manifest_err end
         local ok_fetch, response = pcall(http_client.get, manifest_download.url, {
             timeout = 60,
             max_bytes = 2 * 1024 * 1024,
@@ -1196,13 +1245,101 @@ function StartLuaToolsFix(appid, contentScriptQuery, fixId, gameName, installPat
             return json_ok({ success = false, errorCode = "manifest_download_failed",
                 error = "The lua.tools manifest could not be downloaded." })
         end
-        local staged, stage_error = lua_tools_fix_state.stage_manifest(
-            appid, response.body, utils.ensure_temp_download_dir())
-        if not staged then
-            return json_ok({ success = false, errorCode = stage_error,
+        local valid, valid_err = lua_tools_fix_state.validate_manifest(response.body, appid)
+        if not valid then
+            return json_ok({ success = false, errorCode = valid_err,
                 error = "The lua.tools manifest is invalid for this game." })
         end
-        staged_manifest = staged
+
+        local ok_mp, manifestpins = pcall(require, "manifestpins")
+        if ok_mp and type(manifestpins) == "table"
+            and type(manifestpins.install_luatools_manifest) == "function" then
+            local steam_root = steam_utils.detect_steam_install_path()
+            if type(steam_root) ~= "string" or steam_root == "" then
+                return json_ok({ success = false, errorCode = "steam_path_unavailable",
+                    error = "Steam's install path is unavailable." })
+            end
+            local ctx = manifestpins.default_ctx()
+            ctx.steam_root = steam_root
+            ctx.stplug_dir = tostring(steam_root):gsub("/+$", "") .. "/config/stplug-in"
+
+            if type(manifestpins.recommended_manifest_availability) == "function" then
+                local ok_avail, availability = pcall(
+                    manifestpins.recommended_manifest_availability,
+                    ctx, appid, response.body, steam_root)
+                if ok_avail and type(availability) == "table"
+                    and availability.offline == true and availability.ready ~= true
+                    and (tonumber(availability.missing) or 0) > 0 then
+                    return json_ok({
+                        success = false,
+                        errorCode = "manifest_server_unavailable",
+                        error = "The required build manifest is unavailable because the manifest server cannot be reached.",
+                        missingManifests = tonumber(availability.missing) or 0,
+                    })
+                end
+            end
+
+            local ok_pub, pub_ok, pub_res = pcall(
+                manifestpins.install_luatools_manifest, ctx, appid, response.body)
+            if not ok_pub or pub_ok ~= true then
+                return json_ok({
+                    success = false,
+                    errorCode = tostring((ok_pub and pub_res) or "manifest_publish_failed"),
+                    error = "The lua.tools manifest could not be installed.",
+                })
+            end
+
+            local build_ready = true
+            if type(manifestpins.recommended_build_ready) == "function" then
+                local ok_ready, ready = pcall(manifestpins.recommended_build_ready, ctx, appid)
+                build_ready = ok_ready and ready == true
+            elseif type(manifestpins.app_at_pinned_gids) == "function"
+                and type(pub_res) == "table" and (tonumber(pub_res.pinned) or 0) > 0 then
+                local ok_ready, ready = pcall(manifestpins.app_at_pinned_gids, ctx, appid)
+                build_ready = ok_ready and ready == true
+            end
+
+            if not build_ready then
+                pcall(lua_tools_fix_state.abort, appid)
+                if selected.hasFix == true then
+                    local queued, queue_err = lua_tools_auto_fix.queue(appid, selected.id, {
+                        seenInstallActivity = true,
+                        observedManifest = true,
+                    })
+                    if queued ~= true then
+                        return json_ok({
+                            success = false,
+                            errorCode = tostring(queue_err or "state_write_failed"),
+                            error = "The required build was pinned, but automatic fix scheduling failed.",
+                        })
+                    end
+                end
+                return json_ok({
+                    success = true,
+                    deferred = true,
+                    needsValidation = true,
+                    autoApplyQueued = selected.hasFix == true,
+                    pinned = type(pub_res) == "table" and tonumber(pub_res.pinned) or 0,
+                    fixId = selected.id,
+                    category = selected.category,
+                })
+            end
+        else
+            local staged, stage_error = lua_tools_fix_state.stage_manifest(
+                appid, response.body, utils.ensure_temp_download_dir())
+            if not staged then
+                return json_ok({ success = false, errorCode = stage_error,
+                    error = "The lua.tools manifest is invalid for this game." })
+            end
+            staged_manifest = staged
+        end
+    end
+
+    local fix_download
+    if selected.hasFix == true then
+        local resolved_fix, fix_err = resolve_slot("fix")
+        if not resolved_fix then return fix_err end
+        fix_download = resolved_fix
     end
 
     -- A prior interrupted reapply never replaces its completed receipt. Drop

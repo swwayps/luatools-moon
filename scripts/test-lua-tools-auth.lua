@@ -293,5 +293,94 @@ local cookie_adopted = auth.sign_in_with_session(
 check("A32 a pasted Supabase auth cookie is accepted as the advanced fallback",
   cookie_adopted.success == true and cookie_adopted.configured == true)
 
+-- Daily download quota (free 25/day + supporter unlimited + cache + graceful fallback)
+auth.invalidate_quota_cache()
+local quota_requests = {}
+local quota_session = {
+  access_token = "quota-token",
+  refresh_token = "quota-refresh",
+  expires_at = 2000000000,
+  user = {
+    id = "user-uuid-1234",
+    user_metadata = { full_name = "Lua User" },
+  },
+}
+local quota_status = auth.status({
+  include_quota = true,
+  refresh = true,
+  load = function() return quota_session end,
+  now = function() return 1798070400 end, -- 2026-12-24T00:00:00Z
+  get = function(url, options)
+    quota_requests[#quota_requests + 1] = { url = url, options = options }
+    if url:find("/rest/v1/user_downloads", 1, true) then
+      return { status = 200, body = "downloads_3" }
+    end
+    if url:find("/api/me/supporter-status", 1, true) then
+      return { status = 200, body = "not_supporter" }
+    end
+    return { status = 404, body = "{}" }
+  end,
+  decode = function(body)
+    if body == "downloads_3" then
+      return { { downloaded_at = "2026-12-24T01:00:00Z" }, { downloaded_at = "2026-12-24T02:00:00Z" }, { downloaded_at = "2026-12-24T03:00:00Z" } }
+    end
+    if body == "not_supporter" then return { isSupporter = false } end
+    return {}
+  end,
+})
+check("A33 status with include_quota fetches today's UTC user_downloads and computes 25/day quota",
+  quota_status.configured == true
+    and type(quota_status.quota) == "table"
+    and quota_status.quota.dailyUsage == 3
+    and quota_status.quota.dailyLimit == 25
+    and quota_status.quota.downloadsRemaining == 22
+    and #quota_requests == 2
+    and quota_requests[1].url:find("user_id=eq.user%-uuid%-1234", 1) ~= nil
+    and quota_requests[1].url:find("downloaded_at=gte.2026%-12%-24T00%%3A00%%3A00Z", 1) ~= nil
+    and quota_requests[1].options.headers.Authorization == "Bearer quota-token")
+
+local cached_hits = 0
+local cached_status = auth.status({
+  include_quota = true,
+  refresh = false,
+  load = function() return quota_session end,
+  now = function() return 1798070420 end,
+  get = function() cached_hits = cached_hits + 1; return { status = 500, body = "" } end,
+})
+check("A34 quota reuses short-lived memory cache when refresh is false",
+  cached_hits == 0 and cached_status.quota and cached_status.quota.downloadsRemaining == 22)
+
+local supporter_status = auth.status({
+  include_quota = true,
+  refresh = true,
+  load = function() return quota_session end,
+  now = function() return 1798070430 end,
+  get = function(url)
+    if url:find("/rest/v1/user_downloads", 1, true) then
+      return { status = 200, body = "downloads_3" }
+    end
+    return { status = 200, body = "supporter" }
+  end,
+  decode = function(body)
+    if body == "downloads_3" then return { {}, {}, {} } end
+    if body == "supporter" then return { isSupporter = true } end
+    return {}
+  end,
+})
+check("A35 supporter accounts report unlimited quota without a 25/day cap",
+  supporter_status.quota and supporter_status.quota.unlimited == true
+    and supporter_status.quota.dailyLimit == nil
+    and supporter_status.quota.dailyUsage == 3)
+
+local offline_status = auth.status({
+  include_quota = true,
+  refresh = true,
+  load = function() return quota_session end,
+  now = function() return 1798070500 end,
+  get = function() return { status = 503, body = "" } end,
+})
+check("A36 quota fetch failures degrade gracefully without breaking account status",
+  offline_status.success == true and offline_status.configured == true and offline_status.quota == nil)
+
 if failures > 0 then os.exit(1) end
 print("ALL LUA.TOOLS AUTH CHECKS PASSED")

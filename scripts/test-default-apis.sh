@@ -14,6 +14,7 @@ with open(sys.argv[1], encoding="utf-8") as source:
 expected = [
     ("hubcap", "Sadie (Hubcap)", "https://hubcapmanifest.com/api/v1/manifest/<appid>?api_key=<moapikey>"),
     ("luie", "Luie", None),
+    ("ryuu-manifests", "Ryuu", None),
 ]
 actual = [(entry.get("builtin_id"), entry["name"], entry.get("url")) for entry in entries]
 if actual != expected:
@@ -26,7 +27,7 @@ if any("sushi-dev55-alt" in entry.get("url", "").lower() or entry.get("builtin_i
     raise SystemExit("retired Sushi endpoint returned to the defaults")
 if any("skyflarefox" in entry.get("url", "").lower() for entry in entries):
     raise SystemExit("SkyAPI is live but must not be a default source")
-if any((entry.get("builtin_id") != "luie" and
+if any((entry.get("builtin_id") not in ("luie", "ryuu-manifests") and
         (entry.get("success_code") != 200 or entry.get("unavailable_code") != 404))
        or entry.get("enabled") is not True for entry in entries):
     raise SystemExit("default API status codes or enabled flags changed")

@@ -499,5 +499,86 @@ check("J28 a queued job whose game was never installed keeps waiting",
   never_db.jobs["3321460"] ~= nil
     and never_db.jobs["3321460"].phase == "waiting_install")
 
+-- J29: observing an installed game on a non-matching build marks
+-- seenInstallActivity + observedManifest so a fast delta update finishing
+-- between 5s ticks still triggers auto-apply once build_ready flips true.
+local fast_db = { version = 1, jobs = {} }
+local fast_deps = {
+  load = function() return fast_db end,
+  save = function(value) fast_db = value; return true end,
+  now = function() return 700 end,
+}
+local fast_ready, fast_starts = false, 0
+local fast_callbacks = {
+  auth_status = function() return { configured = true } end,
+  install_state = function()
+    return { found = true, complete = true, installPath = "/game", gameName = "Avatar" }
+  end,
+  recommended_build_ready = function() return fast_ready end,
+  start_fix = function() fast_starts = fast_starts + 1; return { success = true } end,
+}
+auto_fix.queue(2840770, FIX_ID, fast_deps)
+auto_fix.tick(700, fast_callbacks, fast_deps)
+check("J29 observing a build mismatch records install activity and manifest presence",
+  fast_starts == 0
+    and fast_db.jobs["2840770"].seenInstallActivity == true
+    and fast_db.jobs["2840770"].observedManifest == true)
+fast_ready = true
+auto_fix.tick(705, fast_callbacks, fast_deps)
+auto_fix.tick(710, fast_callbacks, fast_deps)
+check("J29b a fast delta update flipping build_ready true starts the queued fix",
+  fast_starts == 1 and fast_db.jobs["2840770"].phase == "applying")
+
+-- J30: queuing with seenInstallActivity + observedManifest (deferred Fixes Menu
+-- apply on an already-installed game) fires even if the delta finishes before
+-- the very first tick.
+local defer_db = { version = 1, jobs = {} }
+local defer_deps = {
+  load = function() return defer_db end,
+  save = function(value) defer_db = value; return true end,
+  now = function() return 800 end,
+  seenInstallActivity = true,
+  observedManifest = true,
+}
+local defer_starts = 0
+local defer_callbacks = {
+  auth_status = function() return { configured = true } end,
+  install_state = function()
+    return { found = true, complete = true, installPath = "/game", gameName = "Avatar" }
+  end,
+  recommended_build_ready = function() return true end,
+  start_fix = function() defer_starts = defer_starts + 1; return { success = true } end,
+}
+auto_fix.queue(2840770, FIX_ID, defer_deps)
+auto_fix.tick(800, defer_callbacks, defer_deps)
+auto_fix.tick(805, defer_callbacks, defer_deps)
+check("J30 a deferred build-switch job runs even if the delta finishes before tick 1",
+  defer_starts == 1 and defer_db.jobs["2840770"].phase == "applying")
+
+-- J31: if start_fix itself returns deferred=true (race), stay in waiting_install
+-- rather than transitioning to applying with no extraction running.
+local race_db = { version = 1, jobs = {} }
+local race_deps = {
+  load = function() return race_db end,
+  save = function(value) race_db = value; return true end,
+  now = function() return 900 end,
+  seenInstallActivity = true,
+  observedManifest = true,
+}
+local race_callbacks = {
+  auth_status = function() return { configured = true } end,
+  install_state = function()
+    return { found = true, complete = true, installPath = "/game", gameName = "Avatar" }
+  end,
+  recommended_build_ready = function() return true end,
+  start_fix = function() return { success = true, deferred = true, needsValidation = true } end,
+}
+auto_fix.queue(2840770, FIX_ID, race_deps)
+auto_fix.tick(900, race_callbacks, race_deps)
+auto_fix.tick(905, race_callbacks, race_deps)
+check("J31 a deferred start_fix response keeps the job in waiting_install",
+  race_db.jobs["2840770"].phase == "waiting_install"
+    and race_db.jobs["2840770"].fixStarted ~= true)
+
 if failures > 0 then os.exit(1) end
 print("ALL LUA.TOOLS AUTO FIX CHECKS PASSED")

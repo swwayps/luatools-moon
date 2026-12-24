@@ -11,7 +11,7 @@ local api_manifest = {}
 local DEFAULT_API_PATH = paths.backend_path(config.API_DEFAULTS_FILE or config.API_JSON_FILE)
 local LEGACY_API_PATH = paths.backend_path(config.API_JSON_FILE)
 local USER_API_PATH = paths.backend_path("data/" .. config.API_JSON_FILE)
-local CATALOG_SCHEMA_VERSION = 2
+local CATALOG_SCHEMA_VERSION = 3
 
 local _APIS_INIT_DONE = false
 local _INIT_APIS_LAST_MESSAGE = ""
@@ -89,7 +89,8 @@ local function builtin_id(api, honor_custom_marker)
 end
 
 local function is_managed_api(api)
-    return builtin_id(api, false) == "luie" or
+    local id = builtin_id(api, false)
+    return id == "luie" or id == "ryuu-manifests" or
         (type(api) == "table" and api.managed == true)
 end
 
@@ -192,9 +193,11 @@ local function reconcile_catalog(defaults, user_data)
     end
 
     -- Schema v2 gives the official Luie source a useful initial position while
-    -- keeping it freely reorderable afterwards. This migration runs once; a
-    -- v2 catalogue always preserves the user's saved order.
-    if (tonumber(user_data.schema_version) or 0) < 2 then
+    -- keeping it freely reorderable afterwards. Schema v3 does the same for
+    -- the managed Ryuu's Manifests source (Sadie -> Luie -> Ryuu). Each
+    -- migration runs once; a v3 catalogue always preserves the user's saved order.
+    local saved_schema = tonumber(user_data.schema_version) or 0
+    if saved_schema < 2 then
         local hubcap_index, luie_index
         for index, api in ipairs(reconciled.api_list) do
             local id = builtin_id(api, false)
@@ -205,6 +208,24 @@ local function reconcile_catalog(defaults, user_data)
             local luie = table.remove(reconciled.api_list, luie_index)
             if luie_index < hubcap_index then hubcap_index = hubcap_index - 1 end
             table.insert(reconciled.api_list, hubcap_index + 1, luie)
+        end
+    end
+    if saved_schema < 3 then
+        local anchor_index, ryuu_index
+        for index, api in ipairs(reconciled.api_list) do
+            local id = builtin_id(api, false)
+            if id == "luie" then
+                anchor_index = index
+            elseif id == "hubcap" and not anchor_index then
+                anchor_index = index
+            elseif id == "ryuu-manifests" then
+                ryuu_index = index
+            end
+        end
+        if anchor_index and ryuu_index and ryuu_index ~= anchor_index + 1 then
+            local ryuu = table.remove(reconciled.api_list, ryuu_index)
+            if ryuu_index < anchor_index then anchor_index = anchor_index - 1 end
+            table.insert(reconciled.api_list, anchor_index + 1, ryuu)
         end
     end
 
@@ -357,8 +378,12 @@ function api_manifest.add_custom_api(payload, deps)
     if not payload or type(payload.name) ~= "string" or payload.name == "" then
         return { success = false, error = "Invalid payload: name and url are required" }
     end
-    if payload.name:lower():match("^%s*luie%s*$") then
+    local lowered_name = payload.name:lower():match("^%s*(.-)%s*$")
+    if lowered_name == "luie" then
         return { success = false, error = "Luie is a managed lua.tools source" }
+    end
+    if lowered_name == "ryuu" then
+        return { success = false, error = "Ryuu is a managed Ryuu's Manifests source" }
     end
     local url, url_error = api_manifest.validate_source_url(payload.url)
     if not url then return { success = false, error = url_error } end
@@ -398,8 +423,12 @@ function api_manifest.get_api_credential_state(api, hubcap_api_key)
     local uses_hubcap_key = builtin_id(api, true) == "hubcap"
         or string.find(url, "<moapikey>", 1, true) ~= nil
     local uses_custom_key = string.find(url, "<apikey>", 1, true) ~= nil
-    local uses_lua_tools = builtin_id(api, false) == "luie"
+    local id = builtin_id(api, false)
+    local uses_lua_tools = id == "luie"
+    local uses_ryuu = id == "ryuu-manifests"
     local needs_key = uses_hubcap_key or uses_custom_key
+    local needs_login = uses_lua_tools or uses_ryuu
+    local auth_provider = uses_lua_tools and "lua.tools" or (uses_ryuu and "ryuu.lol" or nil)
     local locked = (uses_hubcap_key
             and tostring(hubcap_api_key or ""):match("%S") == nil)
         or (uses_custom_key
@@ -412,10 +441,19 @@ function api_manifest.get_api_credential_state(api, hubcap_api_key)
         end
         locked = not (ok_status and type(status) == "table"
             and status.success == true and status.configured == true)
+    elseif uses_ryuu then
+        local ok_auth, ryuu_auth = pcall(require, "ryuu_auth")
+        local ok_status, status = false, nil
+        if ok_auth and ryuu_auth and ryuu_auth.status then
+            ok_status, status = pcall(ryuu_auth.status)
+        end
+        locked = not (ok_status and type(status) == "table"
+            and status.success == true and status.configured == true)
     end
     return {
         needsKey = needs_key,
-        needsLogin = uses_lua_tools,
+        needsLogin = needs_login,
+        authProvider = auth_provider,
         locked = locked,
     }
 end
@@ -447,6 +485,8 @@ function api_manifest.get_api_list()
             index = index - 1,
             needsKey = credential_state.needsKey,
             needsLogin = credential_state.needsLogin,
+            authProvider = credential_state.authProvider,
+            provider = api.provider,
             locked = credential_state.locked,
             managed = is_managed_api(api),
         })
@@ -469,8 +509,10 @@ function api_manifest.get_all_apis()
                 url = managed and "" or (api.url or ""),
                 enabled = api.enabled ~= false,
                 managed = managed,
+                provider = api.provider,
                 needsKey = credential_state.needsKey,
                 needsLogin = credential_state.needsLogin,
+                authProvider = credential_state.authProvider,
                 locked = credential_state.locked,
             })
         end
@@ -511,7 +553,7 @@ function api_manifest.remove_api(name)
     end
 
     if is_managed_api(api) then
-        return { success = false, error = "Luie is managed and cannot be removed" }
+        return { success = false, error = (api.name or "This source") .. " is managed and cannot be removed" }
     end
 
     if builtin_id(api, true) then
@@ -541,7 +583,7 @@ function api_manifest.rename_api(old_name, new_name)
         return { success = false, error = "API not found: " .. old_name }
     end
     if is_managed_api(api) then
-        return { success = false, error = "Luie is managed and cannot be renamed" }
+        return { success = false, error = (api.name or "This source") .. " is managed and cannot be renamed" }
     end
 
     api.name = new_name

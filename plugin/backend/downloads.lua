@@ -11,6 +11,7 @@ local settings_manager = require("settings.manager")
 local cjson = require("json")
 local smart_merge = require("smart_merge")
 local lua_tools_manifest = require("lua_tools_manifest")
+local ryuu_manifest = require("ryuu_manifest")
 local source_limits = require("source_limits")
 
 local downloads = {}
@@ -309,10 +310,26 @@ function downloads.start_add_via_luatools(appid)
     return downloads.start_add_via_luatools_smart(appid)
 end
 
-function downloads.start_add_via_luatools_source(appid, source_name)
+function downloads.start_add_via_luatools_source(appid, source_name, provider)
     if type(appid) == "string" then appid = tonumber(appid) end
     if not appid then return { success = false, error = "Invalid appid" } end
     local raw_name = tostring(source_name or "")
+    local provider_name = tostring(provider or "")
+    if provider_name == "ryuu.lol" or (provider_name == "" and raw_name:lower() == "ryuu") then
+        local candidate, candidate_error = ryuu_manifest.download_candidate(appid)
+        if not candidate then
+            return {
+                success = false,
+                errorCode = type(candidate_error) == "table" and candidate_error.code or "not_signed_in",
+                error = type(candidate_error) == "table" and candidate_error.message or "Sign in to Ryuu's Manifests first.",
+            }
+        end
+        local record = table.concat({
+            "0", candidate.source or "Ryuu", candidate.url,
+            tostring(candidate.successCode or 200), candidate.authHeader or "",
+        }, "\0") .. "\0"
+        return _start_smart_records(appid, { record }, candidate.source or "Ryuu")
+    end
     local normalized_name = raw_name:lower() == "luie" and "Luie" or raw_name
     local is_valid = lua_tools_manifest.is_valid_source_name
         and lua_tools_manifest.is_valid_source_name(normalized_name)
@@ -359,7 +376,9 @@ function downloads.check_apis_for_app(appid)
                 available = false,
                 needsKey = credential_state.needsKey,
                 needsLogin = credential_state.needsLogin,
-                managed = api.builtin_id == "luie",
+                authProvider = credential_state.authProvider,
+                provider = api.provider,
+                managed = api.builtin_id == "luie" or api.builtin_id == "ryuu-manifests" or api.managed == true,
                 locked = true,
             })
             goto continue
@@ -378,6 +397,8 @@ function downloads.check_apis_for_app(appid)
                     table.insert(results, {
                         name = src_name,
                         sourceName = src_name,
+                        provider = "lua.tools",
+                        authProvider = "lua.tools",
                         available = true,
                         managed = true,
                         needsLogin = true,
@@ -389,6 +410,8 @@ function downloads.check_apis_for_app(appid)
                 table.insert(results, {
                     name = name,
                     sourceName = name,
+                    provider = "lua.tools",
+                    authProvider = "lua.tools",
                     available = status.available == true and not limit_code,
                     managed = true,
                     needsLogin = true,
@@ -398,6 +421,27 @@ function downloads.check_apis_for_app(appid)
                     error = source_limits.message(limit_code, name),
                 })
             end
+            goto continue
+        end
+
+        if api.builtin_id == "ryuu-manifests" then
+            local status = type(ryuu_manifest.check) == "function" and ryuu_manifest.check(appid) or {
+                available = false, locked = false, status = "unavailable",
+            }
+            local limit_code = status.limitCode or source_limits.classify(nil, status.status)
+            table.insert(results, {
+                name = name,
+                sourceName = "Ryuu",
+                provider = "ryuu.lol",
+                authProvider = "ryuu.lol",
+                available = status.available == true and not limit_code,
+                managed = true,
+                needsLogin = true,
+                locked = status.locked == true,
+                status = status.status,
+                errorCode = limit_code,
+                error = source_limits.message(limit_code, name),
+            })
             goto continue
         end
 
@@ -727,6 +771,27 @@ local function _smart_records_for_app(appid)
                         records[#records + 1] = table.concat({
                             tostring(#records), name, candidate.url,
                             tostring(candidate.successCode or 200), candidate.bearer,
+                        }, "\0") .. "\0"
+                    end
+                end
+            end
+            goto continue
+        end
+        if api.builtin_id == "ryuu-manifests" then
+            if not skip then
+                local available = true
+                if type(ryuu_manifest.check) == "function" then
+                    local ok_chk, status = pcall(ryuu_manifest.check, appid)
+                    if ok_chk and type(status) == "table" then
+                        available = status.available == true
+                    end
+                end
+                if available and type(ryuu_manifest.download_candidate) == "function" then
+                    local candidate = ryuu_manifest.download_candidate(appid)
+                    if candidate then
+                        records[#records + 1] = table.concat({
+                            tostring(#records), name, candidate.url,
+                            tostring(candidate.successCode or 200), candidate.authHeader or "",
                         }, "\0") .. "\0"
                     end
                 end

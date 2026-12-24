@@ -23,6 +23,7 @@ return {
   "GetLuaToolsAuthStatus", "LoginLuaToolsWithCode", "StartLuaToolsDiscordLogin",
   "PollLuaToolsDiscordLogin", "CancelLuaToolsDiscordLogin", "LogoutLuaTools",
   "AdoptLuaToolsSessionValue",
+  "GetRyuuAuthStatus", "LoginRyuuWithCode", "AdoptRyuuSession", "LogoutRyuu",
   "GetLuaToolsFixesCatalogue", "GetLuaToolsFixesForGame", "GetLuaToolsAddRecommendation",
   "StartLuaToolsRecommendedAdd", "StartLuaToolsFix",
   "CompleteLuaToolsFixApply",

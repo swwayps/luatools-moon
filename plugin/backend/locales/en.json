@@ -268,6 +268,8 @@
         "settings.useSteamLanguage.label": "Use Steam Language",
         "settings.useSteamLanguage.no": "No",
         "settings.useSteamLanguage.yes": "Yes",
+        "Required build pinned. Verify game files in Steam to download the delta update.": "Required build pinned. Verify game files in Steam to download the delta update.",
+        "Required build pinned. Verify game files in Steam to download the delta update; the fix will apply automatically once it finishes.": "Required build pinned. Verify game files in Steam to download the delta update; the fix will apply automatically once it finishes.",
         "{fix} applied successfully!": "{fix} applied successfully!"
     }
 }

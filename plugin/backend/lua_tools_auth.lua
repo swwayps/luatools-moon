@@ -13,9 +13,21 @@ local SUPABASE_URL = "https://db.lua.tools"
 local SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9."
   .. "eyJpYXQiOjE3NzYwMzkzNzYsImV4cCI6MTg5MzQ1NjAwMCwicm9sZSI6ImFub24iLCJpc3MiOiJzdXBhYmFzZSJ9."
   .. "f_-K38u3odjltP-g_67FVmG32Vg-_-k-lNBvIaVUVBM"
+local DAILY_DOWNLOAD_LIMIT = 25
+local QUOTA_CACHE_TTL = 60
 local SESSION_FILE = paths.backend_path("data/lua_tools_auth.json")
 local OAUTH_CALLBACK = "http://localhost:53789/callback"
 local OAUTH_TIMEOUT = 5 * 60
+
+local _cached_quota = nil
+local _cached_quota_at = 0
+local _cached_quota_uid = nil
+
+function auth.invalidate_quota_cache()
+  _cached_quota = nil
+  _cached_quota_at = 0
+  _cached_quota_uid = nil
+end
 
 local function shell_quote(value)
   return "'" .. tostring(value or ""):gsub("'", "'\\''") .. "'"
@@ -68,6 +80,7 @@ end
 local function resolve_deps(deps)
   deps = deps or {}
   return {
+    get = deps.get or http_client.get,
     post = deps.post or http_client.post,
     decode = deps.decode or cjson.decode,
     encode = deps.encode or cjson.encode,
@@ -75,6 +88,8 @@ local function resolve_deps(deps)
     save = deps.save or save_default,
     remove = deps.remove or remove_default,
     now = deps.now or os.time,
+    include_quota = deps.include_quota == true,
+    refresh = deps.refresh == true,
   }
 end
 
@@ -128,12 +143,91 @@ local function account_from_session(session)
   }
 end
 
-local function public_status(session)
-  return {
+local function session_user_id(session)
+  local user = type(session) == "table" and type(session.user) == "table" and session.user or nil
+  local id = user and type(user.id) == "string" and user.id or ""
+  if id:match("^[%w%-]+$") then return id end
+  return ""
+end
+
+local function fetch_quota(session, d)
+  if type(session) ~= "table" or type(session.access_token) ~= "string"
+      or session.access_token == "" or type(d.get) ~= "function" then
+    return nil
+  end
+  local now = d.now()
+  local uid = session_user_id(session)
+  if not d.refresh and _cached_quota and _cached_quota_uid == uid
+      and (now - _cached_quota_at) < QUOTA_CACHE_TTL then
+    return _cached_quota
+  end
+
+  local today_utc = os.date("!%Y-%m-%dT00:00:00Z", now)
+  local url = SUPABASE_URL .. "/rest/v1/user_downloads?select=downloaded_at"
+    .. "&downloaded_at=gte." .. urlencode(today_utc)
+  if uid ~= "" then
+    url = url .. "&user_id=eq." .. urlencode(uid)
+  end
+
+  local ok_dl, dl_resp = pcall(d.get, url, {
+    headers = {
+      ["Authorization"] = "Bearer " .. session.access_token,
+      ["apikey"] = SUPABASE_ANON_KEY,
+    },
+    timeout = 6,
+  })
+  if not ok_dl or type(dl_resp) ~= "table" or tonumber(dl_resp.status) ~= 200 then
+    return nil
+  end
+  local ok_rows, rows = pcall(d.decode, dl_resp.body or "")
+  if not ok_rows or type(rows) ~= "table" then
+    return nil
+  end
+  local used = #rows
+
+  local is_supporter = false
+  local ok_sup, sup_resp = pcall(d.get, API_BASE_URL .. "/api/me/supporter-status", {
+    headers = {
+      ["Authorization"] = "Bearer " .. session.access_token,
+    },
+    timeout = 5,
+  })
+  if ok_sup and type(sup_resp) == "table" and tonumber(sup_resp.status) == 200 then
+    local ok_sup_body, sup_body = pcall(d.decode, sup_resp.body or "")
+    if ok_sup_body and type(sup_body) == "table" and sup_body.isSupporter == true then
+      is_supporter = true
+    end
+  end
+
+  local quota
+  if is_supporter then
+    quota = {
+      dailyUsage = used,
+      unlimited = true,
+    }
+  else
+    quota = {
+      dailyUsage = used,
+      dailyLimit = DAILY_DOWNLOAD_LIMIT,
+      downloadsRemaining = math.max(0, DAILY_DOWNLOAD_LIMIT - used),
+    }
+  end
+  _cached_quota = quota
+  _cached_quota_at = now
+  _cached_quota_uid = uid
+  return quota
+end
+
+local function public_status(session, quota)
+  local result = {
     success = true,
     configured = true,
     account = account_from_session(session),
   }
+  if type(quota) == "table" then
+    result.quota = quota
+  end
+  return result
 end
 
 local close_pending = function() end
@@ -194,6 +288,7 @@ function auth.sign_in_with_code(input, deps)
   if type(d.save) ~= "function" or d.save(session) ~= true then
     return { success = false, errorCode = "storage_failed", error = "Could not save the lua.tools session." }
   end
+  auth.invalidate_quota_cache()
   return public_status(session)
 end
 
@@ -269,6 +364,7 @@ function auth.sign_in_with_session(input, deps)
     return { success = false, errorCode = "storage_failed",
       error = "Could not save the lua.tools session." }
   end
+  auth.invalidate_quota_cache()
   return public_status(session)
 end
 
@@ -291,11 +387,16 @@ function auth.status(deps)
     end
     session = d.load() or session
   end
-  return public_status(session)
+  local quota = nil
+  if d.include_quota or d.refresh then
+    quota = fetch_quota(session, d)
+  end
+  return public_status(session, quota)
 end
 
 function auth.clear(deps)
   close_pending()
+  auth.invalidate_quota_cache()
   local d = resolve_deps(deps)
   if d.remove() ~= true then
     return { success = false, configured = true, error = "Could not remove the lua.tools session." }
@@ -467,6 +568,7 @@ function auth.poll_pkce(deps)
     close_pending()
     return { status = "error", error = "Could not save the lua.tools session." }
   end
+  auth.invalidate_quota_cache()
   local result = public_status(session)
   result.status = "done"
   close_pending()

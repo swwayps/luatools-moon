@@ -50,5 +50,8 @@ check("VF10 the Lumen sign-in bridge is only used outside Big Picture",
 check("VF11 Game folder is a desktop-only action",
   source.includes("if (!window.__LUATOOLS_IS_BIG_PICTURE__) rightButtons.appendChild(gameFolderBtn);")
     && (source.match(/rightButtons\.appendChild\(gameFolderBtn\)/g) || []).length === 1);
+check("VF12 store Fixes handles deferred manifest-pinned fixes via Steam validate",
+  source.includes("payload.needsValidation || payload.deferred")
+    && source.includes('window.location.href = "steam://validate/" + appid'));
 
 process.exitCode = failures ? 1 : 0;

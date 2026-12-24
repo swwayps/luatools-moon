@@ -22,13 +22,16 @@ for endpoint in \
   PollLuaToolsDiscordLogin CancelLuaToolsDiscordLogin LogoutLuaTools GetLuaToolsFixesCatalogue \
   GetLuaToolsFixesForGame AdoptLuaToolsSessionValue StartLuaToolsFix \
   CompleteLuaToolsFixApply StartAddViaLuaToolsSource GetLuaToolsAddRecommendation \
-  StartLuaToolsRecommendedAdd; do
+  StartLuaToolsRecommendedAdd \
+  GetRyuuAuthStatus LoginRyuuWithCode AdoptRyuuSession LogoutRyuu; do
   check "RPC exports $endpoint" grep -qF "function $endpoint(" "$MAIN"
   check "Lumen allowlists $endpoint" grep -qF "\"$endpoint\"" "$BOOT"
 done
 
 check "backend loads the dedicated lua.tools auth service" \
   grep -qF 'require("lua_tools_auth")' "$MAIN"
+check "backend loads the dedicated Ryuu auth service" \
+  grep -qF 'require("ryuu_auth")' "$MAIN"
 check "backend loads the official lua.tools fixes service" \
   grep -qF 'require("lua_tools_fixes")' "$MAIN"
 check "backend loads the shared lua.tools fix receipt service" \

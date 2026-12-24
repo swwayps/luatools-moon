@@ -56,7 +56,8 @@ trap 'rm -rf "$WORK" 2>/dev/null; rm -f "$CANDIDATES_FILE" "$COVERAGE_FILE" 2>/d
 unset LD_LIBRARY_PATH LD_PRELOAD LD_AUDIT STEAM_RUNTIME_LIBRARY_PATH STEAM_ZENITY
 
 # NUL records: source-index, display-name, URL, accepted HTTP status, optional
-# bearer token. The token is copied into a private curl header file, never argv.
+# auth credential (bare bearer token OR pre-formatted Header: value line(s)).
+# The credentials are written to a private curl header file, never argv.
 declare -a C_INDEX C_NAME C_URL C_CODE C_ZIP C_HEAD C_PIPE C_TOTAL_FILE C_TOTAL C_PID C_PARSE_PID C_STATE C_REASON C_AUTH_FILE C_PROTO
 n=0
 exec 3< "$CANDIDATES_FILE"
@@ -87,7 +88,11 @@ while IFS= read -r -d '' idx <&3; do
   C_AUTH_FILE[n]=""
   if [[ -n "$bearer" ]]; then
     C_AUTH_FILE[n]="$WORK/source_${n}.auth"
-    printf 'Authorization: Bearer %s\n' "$bearer" > "${C_AUTH_FILE[n]}"
+    if [[ "$bearer" =~ ^[A-Za-z0-9-]+:[[:space:]] ]]; then
+      printf '%s\n' "$bearer" > "${C_AUTH_FILE[n]}"
+    else
+      printf 'Authorization: Bearer %s\n' "$bearer" > "${C_AUTH_FILE[n]}"
+    fi
   fi
   C_TOTAL[n]=""; C_STATE[n]="pending"; C_REASON[n]=""
   n=$((n + 1))
@@ -157,7 +162,7 @@ source_limit_reason() {
       && "$daily_limit" -gt 0 && "$daily_usage" -ge "$daily_limit" ]]; then
     printf 'daily_limit'; return
   fi
-  if grep -Eiq 'daily([ _-]+download)?[ _-]+(limit|quota).*(reached|exceeded|exhausted|used[ _-]+up)' "$file"; then
+  if grep -Eiq '(daily([ _-]+download)?[ _-]+(limit|quota).*(reached|exceeded|exhausted|used[ _-]+up)|(reached|exceeded|exhausted|used[ _-]+up).*daily([ _-]+download)?[ _-]+(limit|quota))' "$file"; then
     printf 'daily_limit'; return
   fi
   if grep -Eiq '(too[ _-]+many[ _-]+requests|rate[ _-]+limit.*(reached|exceeded|exhausted))' "$file"; then

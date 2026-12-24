@@ -126,6 +126,8 @@ function auto_fix.queue(appid, fix_id, deps)
   fix_id = domain.fix_id(fix_id)
   if not appid or not fix_id then return false, "invalid_job" end
   local database = load(deps)
+  local seen_activity = type(deps) == "table" and deps.seenInstallActivity == true
+  local observed_manifest = type(deps) == "table" and deps.observedManifest == true
   database.jobs[tostring(appid)] = {
     fixId = fix_id,
     phase = "waiting_install",
@@ -133,7 +135,8 @@ function auto_fix.queue(appid, fix_id, deps)
     retries = 0,
     nextAttempt = 0,
     stablePolls = 0,
-    seenInstallActivity = false,
+    seenInstallActivity = seen_activity,
+    observedManifest = observed_manifest or nil,
   }
   if not save(database, deps) then return false, "state_write_failed" end
   return true
@@ -291,6 +294,8 @@ function auto_fix.tick(now, callbacks, deps)
           end
           if not build_ready then
             job.stablePolls = 0
+            job.seenInstallActivity = true
+            job.observedManifest = true
             job.nextAttempt = now + 5
             changed = true
           else
@@ -308,7 +313,14 @@ function auto_fix.tick(now, callbacks, deps)
                 job.nextAttempt = now + 5
               else
                 local ok_start, result = pcall(callbacks.start_fix, appid, job.fixId)
-                if ok_start and type(result) == "table" and result.success == true then
+                if ok_start and type(result) == "table" and result.success == true
+                    and result.deferred == true then
+                  job.phase = "waiting_install"
+                  job.stablePolls = 0
+                  job.seenInstallActivity = true
+                  job.observedManifest = true
+                  job.nextAttempt = now + 5
+                elseif ok_start and type(result) == "table" and result.success == true then
                   job.phase = "applying"
                   job.fixStarted = true
                   job.retries = 0

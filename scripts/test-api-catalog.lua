@@ -11,6 +11,7 @@ local remote_manifest
 local write_count = 0
 local hubcap_api_key = "configured"
 local lua_tools_logged_in = false
+local ryuu_logged_in = false
 
 local function copy(value)
     if type(value) ~= "table" then return value end
@@ -37,6 +38,14 @@ local files = {
                 name = "Luie",
                 provider = "lua.tools",
                 source_name = "Luie",
+                managed = true,
+                enabled = true,
+            },
+            {
+                builtin_id = "ryuu-manifests",
+                name = "Ryuu",
+                provider = "ryuu.lol",
+                source_name = "Ryuu",
                 managed = true,
                 enabled = true,
             },
@@ -152,6 +161,11 @@ package.loaded.lua_tools_auth = {
         return { success = true, configured = lua_tools_logged_in }
     end,
 }
+package.loaded.ryuu_auth = {
+    status = function()
+        return { success = true, configured = ryuu_logged_in }
+    end,
+}
 
 local api_manifest = dofile("plugin/backend/api_manifest.lua")
 local failures = 0
@@ -178,7 +192,7 @@ local function index_of(list, name)
 end
 
 local all = api_manifest.get_all_apis().apis
-check(#all == 4, "live defaults and custom APIs are visible (retired ryuu/sushi/twentytwo removed)")
+check(#all == 5, "live defaults (Sadie, Luie, Ryuu) and custom APIs are visible (retired ryuu-ip/sushi/twentytwo removed)")
 check(find_api(all, "TwentyTwo Cloud") == nil, "retired TwentyTwo default is removed")
 check(find_api(all, "Sadie (Hubcap)") ~= nil, "legacy Morrenus source adopts the current upstream name")
 check(find_api(all, "Morrenus") == nil, "obsolete source name is not kept as a user-visible rename")
@@ -195,10 +209,16 @@ local luie = find_api(all, "Luie")
 check(luie and luie.managed == true and luie.needsLogin == true
     and luie.locked == true and luie.url == "",
     "Luie is always visible as a managed source without exposing an endpoint")
+local ryuu = find_api(all, "Ryuu")
+check(ryuu and ryuu.managed == true and ryuu.needsLogin == true
+    and ryuu.locked == true and ryuu.url == "" and ryuu.authProvider == "ryuu.lol",
+    "Ryuu is always visible as a managed source without exposing an endpoint")
 check(index_of(all, "Luie") == index_of(all, "Sadie (Hubcap)") + 1,
     "catalog v1 migration places Luie directly below Sadie")
-check(files[USER_PATH].schema_version == 2,
-    "the one-time Luie ordering migration advances the catalog schema")
+check(index_of(all, "Ryuu") == index_of(all, "Luie") + 1,
+    "catalog v3 migration places Ryuu directly below Luie")
+check(files[USER_PATH].schema_version == 3,
+    "the one-time Luie/Ryuu ordering migrations advance the catalog schema to v3")
 
 local active = api_manifest.load_api_manifest()
 check(find_api(active, "Minha Ryuu") == nil, "retired API is excluded from downloads")
@@ -234,9 +254,18 @@ check(luie_status and luie_status.needsLogin == true and luie_status.locked == t
 lua_tools_logged_in = true
 source_status = api_manifest.get_api_list().apis
 luie_status = find_api(source_status, "Luie")
+local ryuu_status = find_api(source_status, "Ryuu")
 check(luie_status and luie_status.locked == false,
     "Luie unlocks automatically with the shared lua.tools session")
+check(ryuu_status and ryuu_status.needsLogin == true and ryuu_status.locked == true,
+    "Ryuu stays locked when only lua.tools is signed in")
+ryuu_logged_in = true
+source_status = api_manifest.get_api_list().apis
+ryuu_status = find_api(source_status, "Ryuu")
+check(ryuu_status and ryuu_status.locked == false,
+    "Ryuu unlocks automatically with its ryuu.lol session")
 lua_tools_logged_in = false
+ryuu_logged_in = false
 
 hubcap_api_key = "configured"
 for _, api in ipairs(files[USER_PATH].api_list) do
@@ -266,10 +295,17 @@ check(find_api(all, "Outra custom") ~= nil, "new custom API is stored in the per
 check(api_manifest.add_custom_api({
     name = "luie", url = "https://example.invalid/<appid>",
 }).success == false, "custom sources cannot replace the reserved Luie identity")
+check(api_manifest.add_custom_api({
+    name = "ryuu", url = "https://example.invalid/<appid>",
+}).success == false, "custom sources cannot replace the reserved Ryuu identity")
 check(api_manifest.rename_api("Luie", "Changed").success == false,
     "managed Luie cannot be renamed")
 check(api_manifest.remove_api("Luie").success == false,
     "managed Luie cannot be removed")
+check(api_manifest.rename_api("Ryuu", "Changed").success == false,
+    "managed Ryuu cannot be renamed")
+check(api_manifest.remove_api("Ryuu").success == false,
+    "managed Ryuu cannot be removed")
 
 local reorder_names = {}
 for _, api in ipairs(files[USER_PATH].api_list) do
@@ -344,7 +380,9 @@ check(fetched.success == true and type(fetched.count) == "number",
 check(find_api(all, "API da comunidade") ~= nil, "fetch preserves existing custom APIs")
 check(find_api(all, "Minha SkyAPI") ~= nil, "fetch preserves the user's non-default SkyAPI")
 check(find_api(all, "TwentyTwo Cloud") == nil, "fetch cannot reintroduce TwentyTwo Cloud")
-check(find_api(all, "Ryuu") == nil, "fetch cannot reintroduce retired Ryuu")
+local ryuu_after_fetch = find_api(all, "Ryuu")
+check(ryuu_after_fetch and ryuu_after_fetch.managed == true and ryuu_after_fetch.url == "",
+    "fetch keeps managed Ryuu and cannot reintroduce retired direct-IP Ryuu")
 check(find_api(all, "Sushi") == nil, "fetch cannot reintroduce retired Sushi")
 
 files[DEFAULT_PATH] = copy(shipped_defaults)
@@ -463,8 +501,13 @@ files[USER_PATH] = {
 files[LEGACY_PATH] = nil
 local retired_custom_manifest = dofile("plugin/backend/api_manifest.lua")
 all = retired_custom_manifest.get_all_apis().apis
-check(find_api(all, "Ryuu") == nil,
-    "reconcile prunes retired Ryuu even when previously saved with custom=true")
+local ryuu_count = 0
+for _, item in ipairs(all) do
+    if item.name == "Ryuu" then ryuu_count = ryuu_count + 1 end
+end
+local ryuu_entry = find_api(all, "Ryuu")
+check(ryuu_count == 1 and ryuu_entry and ryuu_entry.managed == true and ryuu_entry.url == "",
+    "reconcile prunes retired direct-IP Ryuu even when saved with custom=true and keeps managed Ryuu")
 check(find_api(all, "Sushi") == nil,
     "reconcile prunes retired Sushi even when previously saved with custom=true")
 check(find_api(all, "User Mirror") ~= nil,

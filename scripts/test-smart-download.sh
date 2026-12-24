@@ -97,6 +97,13 @@ class H(http.server.BaseHTTPRequestHandler):
       data=b'{"daily_usage":25,"daily_limit":25}\n'; self.send_response(200); self.send_header('Content-Length',str(len(data))); self.end_headers(); self.wfile.write(data); return
     if name == 'luie.lua' and self.headers.get('Authorization') != 'Bearer test-secret':
       data=b'unauthorized\n'; self.send_response(401); self.send_header('Content-Length',str(len(data))); self.end_headers(); self.wfile.write(data); return
+    if name == 'ryuu.zip' and (self.headers.get('X-Auth-Key') != 'ryuu-key-123' or self.headers.get('Cookie') != 'session=ryuu-sess-456'):
+      data=b'{"error":"Invalid or expired session, login to generator.ryuu.lol"}\n'; self.send_response(403); self.send_header('Content-Length',str(len(data))); self.end_headers(); self.wfile.write(data); return
+    if name == 'ryuu.zip':
+      source = 'fast.zip'
+      path = os.path.join(root, source)
+      data = open(path, 'rb').read()
+      self.send_response(200); self.send_header('Content-Length', str(len(data))); self.end_headers(); self.wfile.write(data); return
     if name == 'dead.zip':
       self.send_response(200); self.send_header('Content-Length','999999'); self.end_headers(); time.sleep(10); return
     if name == 'late.zip':
@@ -145,6 +152,16 @@ check "authenticated bare Lua source is collected" \
   '[[ -f "$DL/extracted_1134710/source_0000/1134710.lua" ]]'
 check "bare Lua source never embeds its bearer in the request URL" \
   '! grep -aFq "test-secret" "$DL/state.json"'
+
+# Ryuu authenticates via X-Auth-Key and/or session Cookie passed through the
+# private curl header file (never argv or URL).
+DRYUU="$TMP/dryuu"; mkdir -p "$DRYUU"; CRYUU="$TMP/cryuu.bin"; : > "$CRYUU"
+write_candidate "$CRYUU" 0 "Ryuu" "http://127.0.0.1:$PORT/ryuu.zip" 200 $'X-Auth-Key: ryuu-key-123\nCookie: session=ryuu-sess-456'
+ALLOW_HTTP=1 "$SCRIPT" 1134710 "$DRYUU/state.json" "$DRYUU" "$CRYUU" "$TMP/no-coverage" >/dev/null 2>&1 || true
+check "Ryuu multi-header auth (X-Auth-Key + Cookie) downloads archive" \
+  '[[ -f "$DRYUU/extracted_1134710/source_0000/1134710.lua" ]]'
+check "Ryuu credentials never leak into state.json" \
+  '! grep -aEq "ryuu-key-123|ryuu-sess-456" "$DRYUU/state.json"'
 
 # Before any source succeeds, the shared fast-path deadline must never turn a
 # slow but healthy connection into a total failure.
